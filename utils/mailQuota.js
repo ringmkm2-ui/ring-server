@@ -11,14 +11,25 @@ const globalMax = () => Number(process.env.MAIL_DAILY_MAX) || 300;
 // 残りの2割はパスワード再設定とゲストの設定のために取っておく(こちらは登録済みの人にしか届かないか、ログインが要る)
 const SIGNUP_SHARE = 0.8;
 
-// kind: 'signup'(登録・認証コードの再送) / 'account'(再設定など)。送ってよければ true
-async function takeMailQuota(to, kind = 'account') {
+// 頼んだ側のIPごとの1日の上限。これが無いと、1人が別々のアドレスを入れ続けるだけで全体の枠を使い切り、
+// 全員のパスワード再設定メールを止められた。IPv6 はアドレスを変えて回避できないよう /56 単位で数える
+// 登録は学校など1つの回線から大勢が作ることがあるので多めにし、再設定は少なめにする
+const perIpMax = kind => Number(process.env.MAIL_PER_IP_MAX) || (kind === 'signup' ? 30 : 10);
+
+// kind: 'signup'(登録・認証コードの再送) / 'account'(再設定など)。ip: 頼んだ側のIP(分かる時)。送ってよければ true
+async function takeMailQuota(to, kind = 'account', ip = null) {
   const max = globalMax();
   const limit = kind === 'signup' ? Math.max(1, Math.floor(max * SIGNUP_SHARE)) : max;
-  if (!(await consume('mailall', limit, DAY_MS))) return false;
+  const ipKey = ip ? `mailip:${kind === 'signup' ? 's' : 'a'}:` + require('express-rate-limit').ipKeyGenerator(String(ip)) : null;
+  if (ipKey && !(await consume(ipKey, perIpMax(kind), DAY_MS))) return false;
+  if (!(await consume('mailall', limit, DAY_MS))) {
+    if (ipKey) await refund(ipKey);
+    return false;
+  }
   if (await consume('mailto:' + sha(String(to).toLowerCase()), PER_ADDRESS, DAY_MS)) return true;
-  // 宛先の上限で送らなかった分は、全体の枠に戻す
+  // 宛先の上限で送らなかった分は、全体とIPの枠に戻す
   await refund('mailall');
+  if (ipKey) await refund(ipKey);
   return false;
 }
 

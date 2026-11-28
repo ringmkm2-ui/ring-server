@@ -104,7 +104,7 @@ async function finishLogin(user, extra = {}, meta) {
   return sessionResponse(user, extra, meta);
 }
 
-async function sendEmailCode(username) {
+async function sendEmailCode(username, ip = null) {
   const row = await db.get('SELECT last_sent_ms FROM email_codes WHERE username = ?', [username]);
   const now = Date.now();
   if (row && now - Number(row.last_sent_ms || 0) < EMAIL_CODE_COOLDOWN_MS) {
@@ -114,7 +114,7 @@ async function sendEmailCode(username) {
   }
   // 上限を超えたら、送らずに成功と同じ形で返す(呼び出し側の応答は変わらない)。
   // エラーにすると、登録やログインの応答の違いから「そのアドレスが何に使われているか」を探られる
-  if (!(await takeMailQuota(username, 'signup'))) {
+  if (!(await takeMailQuota(username, 'signup', ip))) {
     console.warn('[auth] メールの上限に達したので認証コードを送りませんでした');
     return;
   }
@@ -311,7 +311,7 @@ router.post('/register', registerLimiter, async (req, res) => {
 
   if (mailOn) {
     try {
-      await sendEmailCode(username);
+      await sendEmailCode(username, req.ip);
     } catch (e) {
       if (!e.cooldown) {
         console.error('[auth] 認証メール送信失敗:', e.message);
@@ -457,7 +457,7 @@ async function guestUpgradeStart(req, res) {
       [userId, email, hash, sha256(code), now + EMAIL_CODE_TTL_MS, now]
     );
     // 同じアドレスへのメールは、登録や再設定の分と合わせて宛先ごと・全体の上限にも数える
-    if (!(await takeMailQuota(email, 'account'))) {
+    if (!(await takeMailQuota(email, 'account', req.ip))) {
       await db.run('DELETE FROM guest_upgrades WHERE user_id = ?', [userId]);
       return res.status(429).json({ error: '今日はもう送れません。明日もう一度お試しください' });
     }
@@ -627,7 +627,7 @@ router.post('/resend-code', loginLimiter, async (req, res) => {
     if (username && isMailConfigured()) {
       const user = await db.get('SELECT email_verify_required, email_verified_at FROM users WHERE username = ?', [username]);
       if (user && truthy(user.email_verify_required) && !user.email_verified_at) {
-        try { await sendEmailCode(username); } catch (e) { if (!e.cooldown) console.error('[auth] 再送失敗:', e.message); }
+        try { await sendEmailCode(username, req.ip); } catch (e) { if (!e.cooldown) console.error('[auth] 再送失敗:', e.message); }
       }
     }
     res.json({ ok: true });
@@ -673,7 +673,7 @@ router.post('/login', loginLimiter, async (req, res) => {
 
   if (truthy(user.email_verify_required) && !user.email_verified_at) {
     if (isMailConfigured()) {
-      try { await sendEmailCode(user.username); } catch (e) { if (!e.cooldown) console.error('[auth] 認証メール送信失敗:', e.message); }
+      try { await sendEmailCode(user.username, req.ip); } catch (e) { if (!e.cooldown) console.error('[auth] 認証メール送信失敗:', e.message); }
     }
     return res.status(403).json({ needsVerification: true, username: user.username, error: 'メールアドレスの認証が済んでいません。届いたコードを入力してください' });
   }
@@ -745,7 +745,7 @@ router.post('/forgot-password', loginLimiter, async (req, res) => {
         const now = Date.now();
         const row = await db.get('SELECT last_sent_ms FROM password_resets WHERE username = ?', [username]);
         // 宛先ごと・全体の上限を超えていたら作らず送らない(応答は同じ)
-        if ((!row || now - Number(row.last_sent_ms || 0) >= EMAIL_CODE_COOLDOWN_MS) && (await takeMailQuota(username, 'account'))) {
+        if ((!row || now - Number(row.last_sent_ms || 0) >= EMAIL_CODE_COOLDOWN_MS) && (await takeMailQuota(username, 'account', req.ip))) {
           const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
           await db.run(
             `INSERT INTO password_resets (username, code_hash, expires_ms, attempts, last_sent_ms) VALUES (?, ?, ?, 0, ?)
