@@ -488,7 +488,7 @@ async function guestUpgradeStart(req, res) {
       [userId, email, hash, sha256(code), now + EMAIL_CODE_TTL_MS, now]
     );
     // 同じアドレスへのメールは、登録や再設定の分と合わせて宛先ごと・全体の上限にも数える
-    if (!(await takeMailQuota(email, 'account', req.ip))) {
+    if (!(await takeMailQuota(email, 'guest', req.ip))) {
       await db.run('DELETE FROM guest_upgrades WHERE user_id = ?', [userId]);
       return res.status(429).json({ error: '今日はもう送れません。明日もう一度お試しください' });
     }
