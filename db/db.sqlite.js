@@ -572,7 +572,7 @@ async function initDB() {
     messages: [['expires_at', 'TEXT']],
     key_backups: [['strong', 'INTEGER DEFAULT 0']],
     group_members: [['last_read_at', 'TEXT']],
-    user_sessions: [['revoked_reason', 'TEXT']],
+    user_sessions: [['revoked_reason', 'TEXT'], ['key_proven', 'INTEGER']],
     communities: [['key_version', 'INTEGER DEFAULT 1'], ['rekey_needed', 'INTEGER DEFAULT 0']],
     community_messages: [['encrypted', 'INTEGER DEFAULT 0'], ['key_version', 'INTEGER']],
     fcm_tokens: [['push_key', 'TEXT']], // 端末ごとのFCM暗号鍵(db.postgres.js と同じ)

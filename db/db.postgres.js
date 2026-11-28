@@ -121,6 +121,8 @@ async function initDB() {
       )
     `);
     await pool.query('ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked_reason TEXT');
+    // 端末の秘密鍵を見せたセッションか(utils/deviceKeys.js)。NULL はこの仕組みより前のセッション
+    await pool.query('ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS key_proven INTEGER');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)');
     // 端末をまたいで同じになるユーザー設定(プライバシー・通話・セキュリティ)。
     // 中身はJSON1本。キーの増減でマイグレーションが要らないようにしている。

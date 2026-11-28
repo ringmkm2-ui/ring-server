@@ -69,9 +69,12 @@ async function createSession(userId, meta = {}) {
   try {
     // 先に通知の判定をする(自分の行を入れた後だと「初めての端末か」が分からなくなる)
     maybeSendLoginAlert(userId, sid, device, ip).catch(() => {});
+    // 最近使われた端末の鍵がある人の新しいログインは、端末の秘密鍵を見せるまで送信できない(utils/deviceKeys.js)
+    let needsProof = false;
+    try { needsProof = await require('./deviceKeys').sessionNeedsProof(userId); } catch (e) { console.error('[sessions] proof check failed:', e.message); }
     await db.run(
-      'INSERT INTO user_sessions (id, user_id, device, ip) VALUES (?, ?, ?, ?)',
-      [sid, userId, device, ip]
+      'INSERT INTO user_sessions (id, user_id, device, ip, key_proven) VALUES (?, ?, ?, ?, ?)',
+      [sid, userId, device, ip, needsProof ? 0 : 1]
     );
     // 古いセッション行の掃除(ユーザー単位・ログインのたびに)
     const cutoff = new Date(Date.now() - SESSION_KEEP_MS).toISOString().replace('T', ' ').slice(0, 19);
