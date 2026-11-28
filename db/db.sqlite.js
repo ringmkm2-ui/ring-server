@@ -538,6 +538,14 @@ async function initDB() {
       PRIMARY KEY (community_id, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS community_bans (
+      community_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      banned_by TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (community_id, user_id)
+    );
+
     CREATE TABLE IF NOT EXISTS community_messages (
       id TEXT PRIMARY KEY,
       channel_id TEXT NOT NULL,
