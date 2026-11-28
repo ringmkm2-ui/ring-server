@@ -131,6 +131,37 @@ async function sendEmailCode(username, ip = null) {
   });
 }
 
+// パスワードの無いアカウントが2段階認証を入れる時の、メールの確認コード(1人1つ、10分、5回まで)。
+// 再起動で消えるが、その時はもう一度「設定を始める」からやり直すだけ
+const isMailLogin = (name) => typeof name === 'string' && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(name) && !/^guest_/.test(name);
+const twoFaMailCodes = new Map(); // userId -> { hash, exp, tries, sentAt }
+async function sendTwoFaMailCode(userId, to, ip) {
+  const now = Date.now();
+  const prev = twoFaMailCodes.get(userId);
+  if (prev && now - prev.sentAt < EMAIL_CODE_COOLDOWN_MS) return 'cooldown';
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  twoFaMailCodes.set(userId, { hash: sha256(code), exp: now + EMAIL_CODE_TTL_MS, tries: 0, sentAt: now });
+  if (twoFaMailCodes.size > 5000) for (const [k, v] of twoFaMailCodes) if (v.exp < now) twoFaMailCodes.delete(k);
+  if (!(await takeMailQuota(to, 'account', ip))) return 'quota';
+  await sendMail({
+    to,
+    subject: 'Bro Chat 2段階認証の設定',
+    text: `Bro Chat で2段階認証を有効にするための確認コードです。\n\n${code}\n\n10分以内に入力してください。`
+        + `心当たりがない場合は、誰かがあなたのアカウントにログインしています。設定 > セキュリティ から「全ての端末からログアウト」してください。`,
+  });
+  return 'sent';
+}
+function checkTwoFaMailCode(userId, code) {
+  const c = twoFaMailCodes.get(userId);
+  if (!c || c.exp < Date.now() || typeof code !== 'string' || !/^\d{6}$/.test(code.trim())) return false;
+  c.tries += 1;
+  if (c.tries > 5) { twoFaMailCodes.delete(userId); return false; }
+  const a = Buffer.from(sha256(code.trim())), b = Buffer.from(c.hash);
+  if (!crypto.timingSafeEqual(a, b)) return false;
+  twoFaMailCodes.delete(userId);
+  return true;
+}
+
 // 2FA総当たり対策: ユーザー単位で5回失敗したら15分ロック(IP単位のレート制限とは別)。
 const twoFaFails = new Map();
 function twoFaLocked(userId) {
@@ -1189,10 +1220,22 @@ router.post('/2fa/setup', verifyToken, async (req, res) => {
     const user = await db.get('SELECT username, totp_enabled FROM users WHERE id = ?', [req.user.userId]);
     if (!user) return res.status(404).json({ error: 'ユーザーが見つかりません' });
     if (truthy(user.totp_enabled)) return res.status(400).json({ error: 'すでに有効です' });
+    const pwRow = await db.get('SELECT password_hash FROM users WHERE id = ?', [req.user.userId]);
+    const hasPw = !!(pwRow && pwRow.password_hash);
+    // パスワードの無いアカウントは、トークンだけで2段階認証を入れられると、盗んだ人に締め出される。
+    // メールアドレスのあるアカウント(Google)はメールのコードで本人か確かめる。メールも無いゲストは使えない
+    if (!hasPw && !isMailLogin(user.username)) {
+      return res.status(400).json({ error: 'ゲストのアカウントでは使えません。先にメールアドレスを登録してください', code: 'GUEST_NO_2FA' });
+    }
+    if (!hasPw) {
+      if (!isMailConfigured()) return res.status(503).json({ error: '今は確認メールを送れないため設定できません' });
+      const r = await sendTwoFaMailCode(req.user.userId, user.username, req.ip);
+      if (r === 'cooldown') return res.status(429).json({ error: '少し待ってからもう一度試してください' });
+      if (r === 'quota') return res.status(429).json({ error: '今日はこれ以上メールを送れません。時間をおいて試してください' });
+    }
     const secret = generateSecret();
     await db.run('UPDATE users SET totp_secret = ? WHERE id = ?', [secretBox.encrypt(secret), req.user.userId]);
-    const pwRow = await db.get('SELECT password_hash FROM users WHERE id = ?', [req.user.userId]);
-    res.json({ secret, uri: otpauthUri(secret, user.username), needsPassword: !!(pwRow && pwRow.password_hash) });
+    res.json({ secret, uri: otpauthUri(secret, user.username), needsPassword: hasPw, needsEmailCode: !hasPw });
   } catch (e) {
     sendServerError(res, e, '2fa-setup');
   }
@@ -1215,6 +1258,8 @@ router.post('/2fa/enable', verifyToken, loginLimiter, async (req, res) => {
       const r = await checkCurrentPassword(user.id, pw, user.password_hash);
       if (r === 'locked') return res.status(429).json(PW_CHECK_LOCKED);
       if (r !== 'ok') return res.status(403).json({ error: 'パスワードが正しくありません', code: 'PASSWORD_REQUIRED' });
+    } else if (!checkTwoFaMailCode(user.id, req.body && req.body.emailCode)) {
+      return res.status(403).json({ error: 'メールのコードが正しくありません', code: 'EMAIL_CODE_REQUIRED' });
     }
     const plainSecret = secretBox.decrypt(user.totp_secret);
     const step = plainSecret ? verifyTotp(plainSecret, req.body.code) : null;
