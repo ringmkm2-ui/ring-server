@@ -65,8 +65,12 @@ router.post('/sign', signLimiter, verifyToken, asyncHandler(async (req, res) => 
   // allowed_formats は署名に入れない。Cloudinaryは送られた項目すべてで署名を確かめるので、ここで足すと
   // 端末側(public/js/cloudinarySign.js)が同じ値を送るまで全部のアップロードが 401 になる。
   // しかもトークの添付は暗号文を raw で置いており、形式で絞る対象にならない。
-  const signature = generateCloudinarySig({ folder, timestamp });
-  res.json({ cloudName: CLOUDINARY_CLOUD_NAME || 'a6rxinoz', apiKey: CLOUDINARY_API_KEY, timestamp, folder, signature, signatureAlgorithm: 'sha256' });
+  // 署名にはファイル名(public_id)もサーバーが決めて入れる。以前は「置き場所+時刻」だけに署名していたため、
+  // 1回もらった署名を1時間使い回して何千個でもアップロードでき(Cloudinaryは同じ署名の再利用を止めない)、
+  // 1日の回数制限が意味をなさなかった。今は1つの署名で置けるのは1ファイルだけ(同じ名前に上書きになる)。
+  const publicId = require('crypto').randomBytes(12).toString('hex');
+  const signature = generateCloudinarySig({ folder, public_id: publicId, timestamp });
+  res.json({ cloudName: CLOUDINARY_CLOUD_NAME || 'a6rxinoz', apiKey: CLOUDINARY_API_KEY, timestamp, folder, publicId, signature, signatureAlgorithm: 'sha256' });
 }));
 
 // --- Cloudinary からメディアを削除 ---

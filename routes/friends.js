@@ -181,7 +181,8 @@ router.get('/key-backup', auth, async (req, res) => {
   }
 });
 
-router.put('/key-backup', auth, async (req, res) => {
+// 承認待ちの端末からは上書きさせない(本物の鍵のバックアップを消されないように)
+router.put('/key-backup', auth, require('../utils/deviceKeys').requireApprovedSession, async (req, res) => {
   try {
     const blob = req.body && req.body.blob;
     if (typeof blob !== 'string' || blob.length < 20 || blob.length > 200000) {

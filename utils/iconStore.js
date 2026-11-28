@@ -73,7 +73,9 @@ async function storeIcon(buf, mime, base) {
 function isValidIconUrl(value, req) {
   if (typeof value !== 'string' || value.length > 500) return false;
   // Cloudinaryは、このアプリのアカウント(CLOUD_NAME)の画像だけ。他人のアカウントの画像は通さない
-  if (value.startsWith(`https://res.cloudinary.com/${CLOUD_NAME}/`) && /^https:\/\/res\.cloudinary\.com\/[a-zA-Z0-9_\-./,]+$/.test(value)) return true;
+  // fetch 型(外部URLを取りに行かせる)は通さない(utils/messageContent.js の isUploadPath)
+  if (value.startsWith(`https://res.cloudinary.com/${CLOUD_NAME}/`) && /^https:\/\/res\.cloudinary\.com\/[a-zA-Z0-9_\-./,]+$/.test(value)
+    && require('./messageContent').isUploadPath(value.slice(`https://res.cloudinary.com/${CLOUD_NAME}/`.length))) return true;
   const own = req ? baseUrl(req) : '';
   const m = /^(https:\/\/[a-zA-Z0-9.\-]+(?::\d+)?)\/icons\/[0-9a-f\-]{36}$/.exec(value);
   // 自分のホストか、このアプリの別ホスト(元のURL・独自ドメイン)なら通す。

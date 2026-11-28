@@ -70,12 +70,10 @@ const sha256 = (v) => crypto.createHash('sha256').update(String(v)).digest('hex'
 const truthy = (v) => v === true || v === 1 || v === '1' || v === 't' || v === 'true';
 
 // リクエストから端末情報(User-Agent / IP)を取り出す
-// セッション一覧に出す接続元。Render + Cloudflare の裏では req.ip が内部の 10.x になるので、
-// Cloudflare が付ける CF-Connecting-IP を優先する(表示用だけ。レート制限などには使わない)
-const reqMeta = (req) => {
-  const cf = String(req.headers['cf-connecting-ip'] || '').trim();
-  return { ua: req.headers['user-agent'], ip: /^[0-9a-fA-F:.]{3,45}$/.test(cf) ? cf : req.ip };
-};
+// セッション一覧に出す接続元。Cloudflare 経由の時の利用者IPは utils/clientIp.js が req.ip に入れている。
+// 以前はここで CF-Connecting-IP を無条件に信じていたので、onrender.com に直接つなげば
+// セッション一覧やログイン通知メールに好きなIPを出せた
+const reqMeta = (req) => ({ ua: req.headers['user-agent'], ip: req.ip });
 
 // 端末ごとのセッションを作ってJWTに sid を入れる(端末単位のサインアウトのため)
 async function issueToken(user, meta) {
@@ -1214,9 +1212,14 @@ router.post('/2fa/enable', verifyToken, loginLimiter, async (req, res) => {
     // トークンだけで有効にできると、盗んだ人が2FAを入れて本人を締め出せる。パスワードがある人には確認する
     if (user.password_hash) {
       const pw = req.body && req.body.password;
-      if (typeof pw !== 'string' || !pw || pw.length > 200 || !(await bcrypt.compare(pw, user.password_hash))) {
+      if (typeof pw !== 'string' || !pw || pw.length > 200) {
         return res.status(403).json({ error: 'パスワードが正しくありません', code: 'PASSWORD_REQUIRED' });
       }
+      // パスワード変更と同じ「1人15分8回まで」の確認を通す。以前はここだけ回数を数えずに照合していたので、
+      // トークンを持つ人がここでパスワードを何度でも試せた
+      const r = await checkCurrentPassword(user.id, pw, user.password_hash);
+      if (r === 'locked') return res.status(429).json(PW_CHECK_LOCKED);
+      if (r !== 'ok') return res.status(403).json({ error: 'パスワードが正しくありません', code: 'PASSWORD_REQUIRED' });
     }
     const plainSecret = secretBox.decrypt(user.totp_secret);
     const step = plainSecret ? verifyTotp(plainSecret, req.body.code) : null;

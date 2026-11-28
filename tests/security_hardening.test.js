@@ -170,8 +170,9 @@ test('2: ゲストの投稿と報告添付の枠を絞る。トークとふつ�
     assert.equal((await sign(g, 'brochat/posts')).status, 429);
     r = await sign(host, 'brochat/reports');
     assert.equal(r.status, 200);
-    // 署名の対象は folder と timestamp だけ。ここに allowed_formats を足すと、今の端末の送信内容と合わなくなり全部 401 になる
-    const want = crypto.createHash('sha256').update(`folder=brochat/reports&timestamp=${r.data.timestamp}s`).digest('hex');
+    // 署名の対象は folder・public_id(サーバーが決める)・timestamp。public_id が入るので1つの署名で置けるのは1ファイルだけ
+    assert.match(r.data.publicId, /^[0-9a-f]{24}$/);
+    const want = crypto.createHash('sha256').update(`folder=brochat/reports&public_id=${r.data.publicId}&timestamp=${r.data.timestamp}s`).digest('hex');
     assert.equal(r.data.signature, want);
   } finally { await S.stop(); }
 });
@@ -257,6 +258,11 @@ test('4: 再設定コードの失敗は アカウント+IP 15回 / アカウン�
 // ---------- 5. 第三者へのメール送信 ----------
 test('5: 宛先ごと・全体の日次上限。超えても応答は変わらない(列挙にならない)。別の宛先には届く', async () => {
   const smtp = await startSmtpSink();
+  // PostgreSQL では全テストが同じDBを使うので、ほかのテストが使った全体の枠を先に空にしておく
+  if (process.env.TEST_DATABASE_URL) {
+    const { Client } = require('pg'); const pgc = new Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await pgc.connect(); await pgc.query(`DELETE FROM auth_misses WHERE key = 'mailall'`).catch(() => {}); await pgc.end();
+  }
   const S = await startServer({ ...smtp.env, EMAIL_CODE_COOLDOWN_MS: '1', MAIL_DAILY_MAX: '12' });
   try {
     const victim = rndName('victim'), password = PW();
@@ -415,8 +421,9 @@ test('9: バグ報告は信頼できないデータと分かる形で返す。�
     const j = await r.json();
     assert.equal(r.status, 200);
     assert.match(j.notice, /信頼できない/);
-    const b = j.bugs[0];
-    assert.equal(b.message, evil, '今の利用側が読む message は変えない');
+    // PostgreSQL では全テストが同じDBを使うので、ほかのテストのバグ報告も並ぶ。自分の分を探す
+    const b = j.bugs.find(x => x.message === evil);
+    assert.ok(b, '今の利用側が読む message は変えない');
     assert.equal(b.source, 'untrusted_user_input');
     assert.ok(b.untrustedFields.includes('message'));
     assert.equal((b.messageWrapped.match(/<\/untrusted_user_report>/g) || []).length, 1, '本文で囲みを閉じられてしまう');

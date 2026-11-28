@@ -18,17 +18,33 @@ const SELF_HOSTS = new Set([...require('./siteHosts').SITE_HOSTS, ...String(proc
 // Cloudinaryは自分たちのクラウドだけ。以前は res.cloudinary.com なら誰のアカウントでも通り、
 // 他人のクラウドに置いた画像で開いた時刻を数えられた
 const CLOUD_NAMES = new Set(['a6rxinoz', ...String(process.env.CLOUDINARY_CLOUD_NAME || '').split(',').map(x => x.trim()).filter(Boolean)]);
+const isUploadPath = p => /^(image|video|raw)\/upload\//.test(p) && !/fetch/i.test(p);
 function isOwnCloudinaryUrl(value, charset = /^[A-Za-z0-9_\-./,:%]+$/) {
   if (typeof value !== 'string') return false;
   const m = /^https:\/\/res\.cloudinary\.com\/([A-Za-z0-9_-]+)\/(.+)$/.exec(value);
   if (!m || !CLOUD_NAMES.has(m[1]) || !charset.test(m[2]) || m[2].includes('..')) return false;
-  return true;
+  // アップロードしたファイル(upload)だけ。fetch 型や l_fetch: の重ね合わせを通すと、
+  // こちらのクラウド名のURLのまま、開いた人の端末経由でCloudinaryに好きな外部URLを取りに行かせられた
+  return isUploadPath(m[2]);
 }
 function isValidMessageMediaUrl(value) {
   if (typeof value !== 'string' || !value || value.length > MAX_MEDIA_URL_LENGTH) return false;
   if (isOwnCloudinaryUrl(value)) return true;
   const m = /^https:\/\/([A-Za-z0-9.-]+(?::\d+)?)\/m\/d\/[A-Za-z0-9_-]{10,100}$/.exec(value);
   return !!(m && (SELF_HOSTS.has(m[1]) || process.env.NODE_ENV !== 'production' && /^localhost(:\d+)?$/.test(m[1])));
+}
+
+function checkEmbeddedMedia(content) {
+  if (content.charCodeAt(0) !== 123 /* { */) return null;
+  let o;
+  try { o = JSON.parse(content); } catch (e) { return null; }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  if (o.mediaUrl != null && !isValidMessageMediaUrl(o.mediaUrl)) return 'メディアのURLが不正です';
+  // 旧形式(本文にBase64)の media は data: の画像・動画だけ。URLなら上と同じ決まり
+  if (o.media != null && !(typeof o.media === 'string' && (/^data:(image|video)\/[a-z0-9.+-]+;base64,/i.test(o.media) || isValidMessageMediaUrl(o.media)))) {
+    return 'メディアのURLが不正です';
+  }
+  return null;
 }
 
 // 送信・編集の共通チェック。問題があればエラー文、無ければ null を返す。
@@ -39,6 +55,10 @@ function validateMessageInput(body, opts = {}) {
 
   if (typeof content !== 'string') return '本文の形式が正しくありません';
   if (content.length > MAX_CONTENT_LENGTH) return 'メッセージが長すぎます';
+  // 本文がJSONの時、画面は中の mediaUrl / media もそのまま画像として読みに行く。以前はここを見ておらず、
+  // body.mediaUrl のチェックを素通りして、他人のクラウドの画像で開いた時刻やIPを数えられた
+  const embedErr = checkEmbeddedMedia(content);
+  if (embedErr) return embedErr;
 
   // 「通知」はサーバーだけが作る種類(Banのお知らせ等)。送信APIからは作らせない
   if (mediaType != null) {
@@ -85,5 +105,6 @@ module.exports = {
   ALLOWED_MEDIA_TYPES,
   isValidMessageMediaUrl,
   isOwnCloudinaryUrl,
+  isUploadPath,
   validateMessageInput,
 };

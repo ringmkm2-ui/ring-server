@@ -106,10 +106,15 @@ router.get('/bundle/:deviceKey', apiLimiter, asyncHandler(async (req, res) => {
   const mayTake = self || ((await canInteract(me, row.user_id))
     && takeOtkAllowance(me + '>' + key, OTK_PER_PAIR_PER_HOUR)
     && takeOtkAllowance('t:' + key, OTK_PER_TARGET_PER_HOUR));
-  const otk = !mayTake ? null : await db.get(
-    `DELETE FROM device_otks WHERE device_key = ? AND otk_id = (SELECT MIN(otk_id) FROM device_otks WHERE device_key = ?) RETURNING otk_id, pub`,
-    [key, key]
-  );
+  // 同時に取りに来ると、PostgreSQL では先に消された行を狙った側が空振りする。残っていれば取り直す
+  let otk = null;
+  for (let i = 0; mayTake && !otk && i < 5; i++) {
+    otk = await db.get(
+      `DELETE FROM device_otks WHERE device_key = ? AND otk_id = (SELECT MIN(otk_id) FROM device_otks WHERE device_key = ?) RETURNING otk_id, pub`,
+      [key, key]
+    );
+    if (!otk && !(await db.get('SELECT 1 AS x FROM device_otks WHERE device_key = ? LIMIT 1', [key]))) break;
+  }
   res.json({ deviceKey: key, spk: { id: Number(row.spk_id), pub: row.spk_pub, sig: row.spk_sig }, otk: otk ? { id: Number(otk.otk_id), pub: otk.pub } : null });
 }));
 

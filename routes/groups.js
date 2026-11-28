@@ -453,7 +453,8 @@ const rotateLimiter = require('express-rate-limit')({
   ...require('../utils/rateLimits').perUser,
   message: { error: '鍵の作り直しが多すぎます。しばらくしてから試してください' },
 });
-router.post('/:groupId/rotate-key', rotateLimiter, verifyToken, asyncHandler(async (req, res) => {
+// 承認待ちの端末(パスワードを知った別人かもしれない)には、鍵の入れ替え・配布をさせない
+router.post('/:groupId/rotate-key', rotateLimiter, verifyToken, deviceKeys.requireApprovedSession, asyncHandler(async (req, res) => {
   const { groupId } = req.params;
   const { expectedVersion, encryptedKeysForMembers } = req.body || {};
   const group = await db.get('SELECT * FROM groups WHERE id = ?', [groupId]);
@@ -510,7 +511,8 @@ router.post('/:groupId/rotate-key', rotateLimiter, verifyToken, asyncHandler(asy
 // --- 後から鍵を配る ---
 // body: { keyVersion, encryptedKeysForMembers: [{userId, encryptedGroupKey}] }
 // 現行バージョンの鍵を持つ現メンバーだけが、まだ鍵を持っていない現メンバー宛にのみ配れる(上書き不可)。
-router.post('/:groupId/distribute-keys', verifyToken, asyncHandler(async (req, res) => {
+// 承認待ちの端末(パスワードを知った別人かもしれない)には、鍵の入れ替え・配布をさせない
+router.post('/:groupId/distribute-keys', verifyToken, deviceKeys.requireApprovedSession, asyncHandler(async (req, res) => {
   const { groupId } = req.params;
   const { keyVersion, encryptedKeysForMembers } = req.body;
   const group = await db.get('SELECT * FROM groups WHERE id = ?', [groupId]);
@@ -727,7 +729,11 @@ router.get('/:groupId/messages', verifyToken, asyncHandler(async (req, res) => {
   if (before) { where += ' AND gm.created_at < ?'; params.push(before); }
   // 「トークを削除」(自分だけ)した時刻より前は、この人にだけ見せない
   const { clearedAt } = await chatPrefs.getPref(req.user.userId, 'group', groupId);
-  if (clearedAt > 0) { where += ' AND gm.created_at > ?'; params.push(chatPrefs.tsParam(clearedAt)); }
+  if (clearedAt > 0) {
+    const after = chatPrefs.afterCond('gm.created_at', clearedAt);
+    where += ' AND ' + after.sql;
+    params.push(after.param);
+  }
   const messages = await db.all(
     `SELECT gm.*, u.display_name FROM group_messages gm
      LEFT JOIN users u ON u.id = gm.sender_id

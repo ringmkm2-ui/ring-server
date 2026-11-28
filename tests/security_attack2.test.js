@@ -100,7 +100,7 @@ test('攻撃: アップロードの置き場所(Cloudinary署名・Googleドラ�
       const ok = await A.call('POST', '/api/media/sign', { folder: dm + '/file123' });
       assert.strictEqual(ok.status, 200, JSON.stringify(ok));
       const crypto = require('crypto');
-      const want = crypto.createHash('sha256').update(`folder=${dm}/file123&timestamp=${ok.data.timestamp}secret-for-test`).digest('hex');
+      const want = crypto.createHash('sha256').update(`folder=${dm}/file123&public_id=${ok.data.publicId}&timestamp=${ok.data.timestamp}secret-for-test`).digest('hex');
       assert.strictEqual(ok.data.signature, want, '署名の作り方がCloudinaryの仕様と違う');
       assert.strictEqual((await X.call('POST', '/api/media/sign', { folder: dm + '/file123' })).status, 403, '他人の会話の署名が出た');
       assert.strictEqual((await A.call('POST', '/api/media/sign', { folder: 'malware' })).status, 403, '好きなフォルダの署名が出た');

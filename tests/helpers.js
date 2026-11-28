@@ -7,13 +7,22 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 
+const net = require('net');
+
 const ROOT = path.join(__dirname, '..');
-let portSeq = 0;
+
+// 空いているポートをOSに選ばせる。決め打ちの番号だと、別のテストファイルの残ったサーバーとぶつかることがあった
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
+  });
+}
 
 // opts.dbFile: 前のサーバーと同じSQLiteファイルを使う(環境変数を変えて再起動するテスト用)
 async function startServer(extraEnv = {}, opts = {}) {
-  // 同じテスト内で何台も立てるので、毎回違うポートを使う(乱数だとたまにぶつかってテストが落ちた)
-  const port = 4100 + (process.pid % 300) * 6 + (portSeq++ % 6);
+  const port = await freePort();
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'brochat-test-'));
   const dbFile = opts.dbFile || path.join(tmp, 'test.sqlite');
   const env = {
@@ -37,11 +46,17 @@ async function startServer(extraEnv = {}, opts = {}) {
   proc.stderr.on('data', d => { log += d; });
 
   const base = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 20000;
+  // CIの混んだ時は起動が遅れることがあるので長めに待つ。1回の確認は2秒で切り上げる
+  const deadline = Date.now() + 45000;
+  let lastHealth = '';
   for (;;) {
     if (proc.exitCode !== null) throw new Error('server exited:\n' + log);
-    try { const r = await fetch(base + '/health'); if (r.ok) break; } catch (_) {}
-    if (Date.now() > deadline) { proc.kill(); throw new Error('server did not start:\n' + log); }
+    try {
+      const r = await fetch(base + '/health', { signal: AbortSignal.timeout(2000) });
+      if (r.ok) break;
+      lastHealth = 'status ' + r.status;
+    } catch (e) { lastHealth = String((e && e.cause && e.cause.code) || (e && e.name) || e); }
+    if (Date.now() > deadline) { proc.kill(); throw new Error(`server did not start (port ${port}, last /health: ${lastHealth}):\n` + log); }
     await new Promise(r => setTimeout(r, 200));
   }
 

@@ -36,7 +36,8 @@ router.get('/avatar/:userId', verifyToken, asyncHandler(async (req, res) => {
 
 // APKの通知で本文を復号できなかった理由を記録する(本文や鍵は送らない。原因調査用)
 router.post('/notify-diag', verifyToken, (req, res) => {
-  const reason = String((req.body && req.body.reason) || '').slice(0, 120);
+  // 改行などの制御文字は消す(ログに偽の行を書き込めないように)
+  const reason = String((req.body && req.body.reason) || '').replace(/[\x00-\x1f\x7f\u2028\u2029]/g, ' ').slice(0, 120);
   console.log(`[notify-diag] user=${req.userId} ${reason}`);
   res.json({ ok: true });
 });
