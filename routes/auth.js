@@ -1018,19 +1018,29 @@ router.post('/google/app-start', loginLimiter, (req, res) => {
   res.json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?' + q.toString(), redirectUri, state, pollKey, code });
 });
 
-// ブラウザ側(google-callback.html)に確認番号を出すため
+// ブラウザ側(google-callback.html)が、まだ有効なログインかを確かめるため。確認番号そのものは返さない。
+// 以前はここで番号をブラウザに出して「アプリと同じか見比べる」だけだったので、他人が始めたログインのURLを
+// 踏まされた人は、見比べずに「ログインする」を押せば、そのままアカウントを渡してしまった。
+// 今はアプリに出ている番号をブラウザで打ち込まないと進めない(打てるのは、アプリを持っている本人だけ)
 router.get('/google/app-code', loginLimiter, (req, res) => {
   const state = String(req.query.state || '');
   const pend = GOOGLE_STATE_RE.test(state) ? googleAppPending.get(state) : null;
   if (!pend) return res.status(404).json({ error: '有効時間が切れました。アプリからやり直してください' });
-  res.json({ code: pend.code || null });
+  res.json({ needsCode: true });
 });
 
 router.post('/google/app-relay', loginLimiter, async (req, res) => {
-  const { state, idToken } = req.body || {};
+  const { state, idToken, code } = req.body || {};
   const pend = typeof state === 'string' ? googleAppPending.get(state) : null;
   if (!pend || !idToken) return res.status(400).json({ error: '有効時間が切れました。アプリからやり直してください' });
   if (pend.result) return res.json({ ok: true });
+  // 4桁なので、間違いは3回まで。超えたらこのログインは捨てる(アプリからやり直す)
+  const got = Buffer.from(sha256(String(code || '').trim())), want = Buffer.from(sha256(pend.code || ''));
+  if (!crypto.timingSafeEqual(got, want)) {
+    pend.tries = (pend.tries || 0) + 1;
+    if (pend.tries >= 3) { googleAppPending.delete(state); return res.status(400).json({ error: '確認番号が違います。アプリからやり直してください', code: 'CODE_EXPIRED' }); }
+    return res.status(400).json({ error: '確認番号が違います。アプリに出ている番号を入力してください', code: 'BAD_CODE' });
+  }
   const r = await googleLoginFromIdToken(idToken, pend.nonce, reqMeta(req));
   pend.result = r;
   res.status(r.status === 200 ? 200 : r.status).json(r.status === 200 ? { ok: true } : r.body);
