@@ -104,3 +104,29 @@ describe('スタンプ', () => {
     assert.equal((await S.req('GET', '/api/stickers/mine')).status, 401);
   });
 });
+
+describe('スタンプの本文の読み取り(端末側)', () => {
+  test('constructor や __proto__ などはスタンプとして扱わない(描画が例外で止まらない)', () => {
+    const path = require('path');
+    const saved = { window: global.window, localStorage: global.localStorage, document: global.document };
+    global.window = {}; global.document = {};
+    global.localStorage = { getItem: () => null, setItem: () => {} };
+    try {
+      for (const f of ['stampArt.js', 'stamps.js']) {
+        const p = path.join(__dirname, '..', 'public', 'js', f);
+        delete require.cache[p];
+        require(p);
+      }
+      const B = global.window.BroStamps;
+      for (const k of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'm:constructor:x', 'm:__proto__:x', 'm:ok:x']) {
+        assert.equal(B.parse(`[[stamp:${k}]]`), null, k);
+      }
+      assert.equal(B.parse('[[stamp:ok]]'), 'ok');
+      assert.equal(B.parse('[[stamp:u:00000000-0000-4000-8000-000000000000]]'), 'u:00000000-0000-4000-8000-000000000000');
+      assert.equal(B.parse('[[stamp:m:msg_neko_sign:%E3%81%82]]'), 'm:msg_neko_sign:%E3%81%82');
+      assert.equal(B.previewText('[[stamp:ok]]'), 'スタンプ: OK');
+    } finally {
+      Object.assign(global, saved);
+    }
+  });
+});

@@ -56,6 +56,8 @@ async function main() {
   // これが無いとexpress-rate-limit等がプロキシのIPを見てしまい、
   // 全ユーザーが同一IP扱いになってレート制限が正しく機能しない。
   app.set('trust proxy', 1);
+  // Cloudflare(brochat.org)経由の時は、中継サーバーではなく利用者のIPを req.ip にする(utils/clientIp.js)
+  app.use(require('./utils/clientIp').middleware);
 
   // セキュリティ関連HTTPヘッダーを一括設定(X-Content-Type-Options,
   // X-Frame-Options, Strict-Transport-Security 等)。

@@ -86,6 +86,14 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => {
     if (!sameOrigin(url)) { e.preventDefault(); openOutside(url); }
   });
+  // アプリ内で開いた子ウィンドウにも同じ決まりを付ける。以前は子ウィンドウだけ何も付いておらず、
+  // そこから外のサイトへ移ると、アドレスバーの無いアプリの窓の中に別のサイトが出せた(偽ログイン画面など)
+  win.webContents.on('did-create-window', (child) => {
+    child.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
+    child.webContents.on('will-navigate', (e, url) => {
+      if (!sameOrigin(url)) { e.preventDefault(); openOutside(url); }
+    });
+  });
 
   win.once('ready-to-show', () => win.show());
   win.on('resize', saveBounds);

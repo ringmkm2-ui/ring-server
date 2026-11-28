@@ -5435,7 +5435,7 @@ async function uploadToCloudinaryChunked(file, resourceType, folder, onProgress)
         last = await new Promise((resolve, reject) => {
           const fd = new FormData();
           fd.append('file', blob, file.name || 'upload');
-          if (auth) { fd.append('api_key', auth.apiKey); fd.append('timestamp', String(auth.timestamp)); fd.append('signature', auth.signature); }
+          if (auth) window.bcCloudinarySign.appendAuth(fd, auth);
           else fd.append('upload_preset', 'brochat_upload');
           fd.append('folder', folder);
           const xhr = new XMLHttpRequest();

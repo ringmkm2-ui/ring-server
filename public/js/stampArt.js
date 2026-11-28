@@ -369,7 +369,9 @@
     ['msg_kuma_bubble', 'ここに文字', ['メッセージ', 'ふきだし', 'カスタム'], { msg: 'bubble', pose: 'raise', eyes: 'closed', mouth: 'smile', ch: 'kuma', anim: 'none' }],
   ];
 
-  const BY_ID = {};
+  // 素のオブジェクトだと [[stamp:constructor]] や __proto__ で Object.prototype の中身が引けてしまい、
+  // そのメッセージがあるトークを開くたびに描画が例外で止まる。継承の無い入れ物にする
+  const BY_ID = Object.create(null);
   function mk(ch, list) {
     return list.map(r => {
       const s = Object.assign({ label: r[1] }, r[3]);

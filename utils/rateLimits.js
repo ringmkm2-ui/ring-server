@@ -1,5 +1,6 @@
 // utils/rateLimits.js
 const rateLimit = require('express-rate-limit');
+const { ipKeyGenerator } = rateLimit;
 const jwt = require('jsonwebtoken');
 
 // ログイン済みの操作は「人ごと」に数える。以前はIPごとだったので、学校や家の同じWi-Fiから
@@ -14,7 +15,7 @@ function userOrIpKey(req) {
       if (p && p.userId) return 'u:' + p.userId;
     } catch (_) {}
   }
-  return 'ip:' + req.ip;
+  return 'ip:' + ipKeyGenerator(req.ip || ''); // IPv6はアドレスを変えて回避できないよう /56 単位でまとめる
 }
 const perUser = { keyGenerator: userOrIpKey, validate: { keyGeneratorIpFallback: false } };
 // API全体の回数は「端末(ログイン)ごと」に数える。人ごとだと、PC・スマホ・デスクトップ版を同時に開いた人が
@@ -28,7 +29,7 @@ function deviceOrIpKey(req) {
       if (p && p.userId) return 'u:' + p.userId + ':' + (p.sid || '');
     } catch (_) {}
   }
-  return 'ip:' + req.ip;
+  return 'ip:' + ipKeyGenerator(req.ip || ''); // IPv6はアドレスを変えて回避できないよう /56 単位でまとめる
 }
 
 // ログイン・Google認証・認証コード系: IP単位のブルートフォース/クレデンシャルスタッフィング対策。15分に30回まで。
