@@ -441,7 +441,8 @@ router.get('/:id/key-status', verifyToken, asyncHandler(async (req, res) => {
 }));
 
 // 今の鍵を持っている人が、まだ持っていない人へ配る(上書きはできない)
-router.post('/:id/distribute-keys', verifyToken, asyncHandler(async (req, res) => {
+// 承認待ちの端末(パスワードを知った別人かもしれない)には、鍵の入れ替え・配布をさせない
+router.post('/:id/distribute-keys', verifyToken, require('../utils/deviceKeys').requireApprovedSession, asyncHandler(async (req, res) => {
   const { keyVersion, encryptedKeysForMembers } = req.body || {};
   const c = await db.get('SELECT key_version FROM communities WHERE id = ?', [req.params.id]);
   if (!c) return res.status(404).json({ error: 'コミュニティが見つかりません' });
@@ -476,7 +477,8 @@ const communityRotateLimiter = require('express-rate-limit')({
   ...require('../utils/rateLimits').perUser,
   message: { error: '鍵の作り直しが多すぎます。しばらくしてから試してください' },
 });
-router.post('/:id/rotate-key', communityRotateLimiter, verifyToken, asyncHandler(async (req, res) => {
+// 承認待ちの端末(パスワードを知った別人かもしれない)には、鍵の入れ替え・配布をさせない
+router.post('/:id/rotate-key', communityRotateLimiter, verifyToken, require('../utils/deviceKeys').requireApprovedSession, asyncHandler(async (req, res) => {
   const { expectedVersion, encryptedKeysForMembers } = req.body || {};
   const c = await db.get('SELECT key_version FROM communities WHERE id = ?', [req.params.id]);
   if (!c) return res.status(404).json({ error: 'コミュニティが見つかりません' });

@@ -287,8 +287,9 @@ router.delete('/:postId', verifyToken, asyncHandler(async (req, res) => {
 
 // --- いいねのトグル ---
 router.post('/:postId/like', verifyToken, asyncHandler(async (req, res) => {
-  const post = await db.get('SELECT id FROM posts WHERE id = ? AND deleted_at IS NULL', [req.params.postId]);
-  if (!post) return res.status(404).json({ error: '投稿が見つかりません' });
+  const post = await db.get('SELECT id, author_id FROM posts WHERE id = ? AND deleted_at IS NULL', [req.params.postId]);
+  // ブロックし合っている相手の投稿には、いいね・コメントできない(以前はブロックされた人も付けられた)
+  if (!post || await isBlockedEither(req.user.userId, post.author_id)) return res.status(404).json({ error: '投稿が見つかりません' });
 
   const existing = await db.get(
     'SELECT * FROM post_likes WHERE post_id = ? AND user_id = ?',
@@ -344,8 +345,8 @@ router.post('/:postId/comments', verifyToken, asyncHandler(async (req, res) => {
   if (typeof text !== 'string' || !text.trim()) return res.status(400).json({ error: 'コメントを入力してください' });
   if (text.length > 500) return res.status(400).json({ error: 'コメントは500文字以内にしてください' });
 
-  const post = await db.get('SELECT id FROM posts WHERE id = ? AND deleted_at IS NULL', [req.params.postId]);
-  if (!post) return res.status(404).json({ error: '投稿が見つかりません' });
+  const post = await db.get('SELECT id, author_id FROM posts WHERE id = ? AND deleted_at IS NULL', [req.params.postId]);
+  if (!post || await isBlockedEither(req.user.userId, post.author_id)) return res.status(404).json({ error: '投稿が見つかりません' });
 
   const id = uuidv4();
   await db.run(

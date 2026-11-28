@@ -170,8 +170,9 @@ test('2: ゲストの投稿と報告添付の枠を絞る。トークとふつ�
     assert.equal((await sign(g, 'brochat/posts')).status, 429);
     r = await sign(host, 'brochat/reports');
     assert.equal(r.status, 200);
-    // 署名の対象は folder と timestamp だけ。ここに allowed_formats を足すと、今の端末の送信内容と合わなくなり全部 401 になる
-    const want = crypto.createHash('sha256').update(`folder=brochat/reports&timestamp=${r.data.timestamp}s`).digest('hex');
+    // 署名の対象は folder・public_id(サーバーが決める)・timestamp。public_id が入るので1つの署名で置けるのは1ファイルだけ
+    assert.match(r.data.publicId, /^[0-9a-f]{24}$/);
+    const want = crypto.createHash('sha256').update(`folder=brochat/reports&public_id=${r.data.publicId}&timestamp=${r.data.timestamp}s`).digest('hex');
     assert.equal(r.data.signature, want);
   } finally { await S.stop(); }
 });

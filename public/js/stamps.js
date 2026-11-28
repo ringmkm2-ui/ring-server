@@ -71,7 +71,9 @@
     ['ohayo', 'おはよう', '#fff0a0', 'dot', 'smile', ['sun']],
     ['matte', 'まって', '#e2e2e2', 'dot', 'flat', ['sweat', 'hands']],
   ];
-  const BY_ID = {};
+  // 素のオブジェクトだと [[stamp:constructor]] や __proto__ で Object.prototype の中身が引けてしまい、
+  // そのメッセージがあるトークを開くたびに描画が例外で止まった。継承の無い入れ物にする
+  const BY_ID = Object.create(null);
   DEFS.forEach(d => { BY_ID[d[0]] = d; });
 
   const RE = /^\[\[stamp:([a-z0-9_]{1,24})\]\]$/;
