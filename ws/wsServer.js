@@ -9,7 +9,7 @@ const { verifyTokenRaw } = require('../routes/auth');
 const { sendPushToUser } = require('../utils/webPush');
 const callAssist = require('./callAssistProxy');
 const sessionEvents = require('../utils/sessionEvents');
-const { canInteract, getBlockVersion, isBlockedEither } = require('../utils/relations');
+const { canInteract, getBlockVersion, isBlockedEither, areFriends } = require('../utils/relations');
 const { getSettings } = require('../utils/userSettings');
 const { isGuestUser } = require('../utils/guest');
 const callAssistQuota = require('../utils/callAssistQuota');
@@ -505,7 +505,9 @@ function initWebSocketServer(server) {
     // 毎回違うIPを名乗るだけで上限をすり抜けられた。Renderのプロキシが付け足した
     // 末尾の値(Expressの trust proxy 1 と同じ位置)を使う。
     const xff = String(req.headers['x-forwarded-for'] || '').split(',').map(v => v.trim()).filter(Boolean);
-    const clientIp = xff.length ? xff[xff.length - 1] : (req.socket.remoteAddress || 'unknown');
+    // Cloudflare(brochat.org)経由なら、中継サーバーではなく利用者のIPで数える(utils/clientIp.js)。
+    // 以前は中継のIPで数えていたので、大勢が1つのIP扱いになり、誰かが上限まで繋ぐと他の人が繋がらなかった
+    const clientIp = require('../utils/clientIp').resolve(xff.length ? xff[xff.length - 1] : (req.socket.remoteAddress || 'unknown'), req.headers) || 'unknown';
     const currentCount = ipConnections.get(clientIp) || 0;
     if (currentCount >= MAX_CONNECTIONS_PER_IP) {
       ws.close(1008, 'Too many connections from this IP');
@@ -776,7 +778,10 @@ function initWebSocketServer(server) {
         }
         // 相手が「着信を受け取らない」設定なら、呼び出しもプッシュも出さない。
         // 断られた理由は伝えず、普通に繋がらないのと同じ見え方にする
-        if ((await getSettings(data.recipientId)).allowCallsFrom === 'nobody') {
+        // 「友だちのみ」(初期設定)なら、同じグループにいるだけの友だちでない人からは鳴らさない。
+        // 以前は 'nobody' しか見ておらず、知らない人でも同じグループに入れば何度でも呼び出しとプッシュを送れた
+        const allowFrom = (await getSettings(data.recipientId)).allowCallsFrom;
+        if (allowFrom === 'nobody' || (allowFrom !== 'everyone' && !(await areFriends(userId, data.recipientId)))) {
           ws.send(JSON.stringify({ type: 'call_unavailable', callId: data.callId, reason: 'unreachable' }));
           return;
         }

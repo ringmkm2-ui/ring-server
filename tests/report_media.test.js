@@ -33,9 +33,11 @@ test('全ブロック一覧は運営以外には404、運営には誰が誰を�
     const login = await S2.req('POST', '/api/auth/login', { ip: staff.ip, body: { username: staff.username, password: staff.password } });
     const r = await S2.req('GET', '/api/staff/blocks', { token: login.data.token, ip: staff.ip });
     assert.equal(r.status, 200);
-    assert.equal(r.data.blocks.length, 1);
-    assert.equal(r.data.blocks[0].blocker.userId, x.userId);
-    assert.equal(r.data.blocks[0].blocked.userId, y.userId);
+    // PostgreSQL では全テストが同じDBを使うので、ほかのテストのブロックも並ぶ。この2人の分だけ見る
+    const mine = r.data.blocks.filter(bk => bk.blocker.userId === x.userId || bk.blocked.userId === x.userId);
+    assert.equal(mine.length, 1);
+    assert.equal(mine[0].blocker.userId, x.userId);
+    assert.equal(mine[0].blocked.userId, y.userId);
     assert.ok(!JSON.stringify(r.data).includes('@'));
   } finally { await S2.stop(); }
 });

@@ -28,6 +28,24 @@ function userLimiter(windowMs, max, message) {
 const translateLimiter = userLimiter(60 * 1000, 40, '翻訳の回数が多すぎます。少し待ってください');
 const summarizeLimiter = userLimiter(60 * 60 * 1000, 10, '要約の回数が多すぎます。しばらくしてからお試しください');
 
+// 1日の上限(DBに記録するので再起動で消えない)。上の1分・1時間の制限だけだと、1アカウントで
+// 1日に数千万トークン分(Anthropicの請求で1日数万円規模)を使えた。ゲストは使い捨てで何人でも作れるので使えない。
+// 字幕(Deepgram)は元からゲスト不可・1日の上限ありで、翻訳と要約だけ抜けていた
+const { consume } = require('../utils/attemptLimit');
+const { isGuestUser } = require('../utils/guest');
+const DAY_MS = 24 * 3600 * 1000;
+const DAILY = { translate: 600, summarize: 20 };
+function dailyQuota(kind) {
+  return asyncHandler(async (req, res, next) => {
+    const uid = req.user && req.user.userId;
+    if (!uid || (await isGuestUser(uid))) return res.status(403).json({ error: 'ゲストのままでは使えません' });
+    if (!(await consume(`ca:${kind}:${uid}`, DAILY[kind], DAY_MS))) {
+      return res.status(429).json({ error: '今日使える回数を超えました。明日またお試しください' });
+    }
+    next();
+  });
+}
+
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || '';
 // 要約は質重視、リアルタイム翻訳は速さ重視(通話中の字幕なので遅いと使い物にならない)
 const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-4-6';
@@ -72,7 +90,7 @@ async function callAnthropic(systemPrompt, userText, { model = ANTHROPIC_MODEL, 
 
 // --- リアルタイム翻訳 ---
 // body: { text, targetLanguage }  targetLanguage例: '英語','日本語','中国語'
-router.post('/translate', verifyToken, translateLimiter, asyncHandler(async (req, res) => {
+router.post('/translate', verifyToken, translateLimiter, dailyQuota('translate'), asyncHandler(async (req, res) => {
   const { text, targetLanguage } = req.body;
   if (!text || typeof text !== 'string') {
     return res.status(400).json({ error: 'textが必要です' });
@@ -159,7 +177,7 @@ router.get('/notes', verifyToken, asyncHandler(async (req, res) => {
 
 // --- 通話終了後の要約生成 ---
 // body: { callId, otherId, transcriptLog }  transcriptLog: 字幕ログの配列 [{speaker, text}]
-router.post('/summarize', verifyToken, summarizeLimiter, asyncHandler(async (req, res) => {
+router.post('/summarize', verifyToken, summarizeLimiter, dailyQuota('summarize'), asyncHandler(async (req, res) => {
   const { callId, otherId, transcriptLog } = req.body;
   if (typeof callId !== 'string' || !callId || callId.length > 100 || !Array.isArray(transcriptLog) || transcriptLog.length === 0) {
     return res.status(400).json({ error: 'callIdとtranscriptLogが必要です' });

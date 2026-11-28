@@ -452,7 +452,8 @@ const rotateLimiter = require('express-rate-limit')({
   ...require('../utils/rateLimits').perUser,
   message: { error: '鍵の作り直しが多すぎます。しばらくしてから試してください' },
 });
-router.post('/:groupId/rotate-key', rotateLimiter, verifyToken, asyncHandler(async (req, res) => {
+// 承認待ちの端末(パスワードを知った別人かもしれない)には、鍵の入れ替え・配布をさせない
+router.post('/:groupId/rotate-key', rotateLimiter, verifyToken, deviceKeys.requireApprovedSession, asyncHandler(async (req, res) => {
   const { groupId } = req.params;
   const { expectedVersion, encryptedKeysForMembers } = req.body || {};
   const group = await db.get('SELECT * FROM groups WHERE id = ?', [groupId]);
@@ -509,7 +510,8 @@ router.post('/:groupId/rotate-key', rotateLimiter, verifyToken, asyncHandler(asy
 // --- 後から鍵を配る ---
 // body: { keyVersion, encryptedKeysForMembers: [{userId, encryptedGroupKey}] }
 // 現行バージョンの鍵を持つ現メンバーだけが、まだ鍵を持っていない現メンバー宛にのみ配れる(上書き不可)。
-router.post('/:groupId/distribute-keys', verifyToken, asyncHandler(async (req, res) => {
+// 承認待ちの端末(パスワードを知った別人かもしれない)には、鍵の入れ替え・配布をさせない
+router.post('/:groupId/distribute-keys', verifyToken, deviceKeys.requireApprovedSession, asyncHandler(async (req, res) => {
   const { groupId } = req.params;
   const { keyVersion, encryptedKeysForMembers } = req.body;
   const group = await db.get('SELECT * FROM groups WHERE id = ?', [groupId]);
