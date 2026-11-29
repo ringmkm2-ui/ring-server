@@ -1,5 +1,7 @@
 // utils/fcm.js — Firebase Cloud Messaging プッシュ通知送信
-const admin = require('firebase-admin');
+// firebase-admin v14 は名前空間の書き方(admin.credential / admin.messaging())が無くなったので、モジュールごとに読む
+const { initializeApp, cert } = require('firebase-admin/app');
+const { getMessaging } = require('firebase-admin/messaging');
 const db = require('../db/db');
 const fcmCrypto = require('./fcmCrypto');
 
@@ -40,8 +42,8 @@ function initFirebase() {
   try {
     const credential = parseServiceAccount(credJson);
 
-    admin.initializeApp({
-      credential: admin.credential.cert(credential)
+    initializeApp({
+      credential: cert(credential)
     });
     initialized = true;
     console.log('[FCM] Firebase initialized for project:', credential.project_id);
@@ -213,7 +215,7 @@ function buildMessageForToken(messageTemplate, row) {
 }
 
 // テストで送信を差し替えるための口(firebase-admin の messaging() は書き換えられないため)
-let sender = msg => admin.messaging().send(msg);
+let sender = msg => getMessaging().send(msg);
 function _setSenderForTest(fn) { sender = fn; initialized = true; }
 
 /**

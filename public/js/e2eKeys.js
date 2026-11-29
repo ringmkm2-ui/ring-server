@@ -105,6 +105,8 @@ async function registerMyPublicKey(keyPair) {
       body: JSON.stringify({ publicKey: publicKeyB64 })
     });
     console.log('[e2eKeys] Public key registered');
+    // 鍵が有効になったので、このログインで秘密鍵を持っていることを見せる(js/sessionProof.js)
+    if (window.BcSessionProof) window.BcSessionProof.run();
   } catch (err) {
     console.error('[e2eKeys] Register public key error:', err);
     throw err;

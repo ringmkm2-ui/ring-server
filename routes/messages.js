@@ -572,6 +572,8 @@ router.post('/delete', auth, async (req, res) => {
 
     const now = new Date().toISOString();
     await db.run("UPDATE messages SET deleted_at = ?, content = '' WHERE id = ?", [now, messageId]);
+    // このメッセージだけが使っていたファイルを置き場所から消す(待たずに返す)
+    require('../utils/mediaCleanup').cleanupDeletedMessage(msg.sender_id, msg.content, { dm: [msg.sender_id, msg.recipient_id] });
 
     const payload = {
       type: 'message_deleted',

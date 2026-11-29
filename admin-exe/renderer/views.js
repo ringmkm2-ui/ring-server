@@ -528,6 +528,8 @@
       const r = await BC.banDialog(u); if (!r) return;
       runOp(b, () => BC.api('POST', '/api/admin/users/' + encodeURIComponent(id) + '/ban', { hours: r.hours, reason: r.reason }), 'BANした');
     }));
+    if (u.totp) ops.push(mk('unlock', '2段階認証を解除', '', b => BC.confirm({ title: '2段階認証を解除する', message: name + ' の2段階認証を外す。本人だと確かめてから使う。', okText: '解除する', danger: true })
+      .then(ok => ok && runOp(b, () => BC.api('POST', '/api/admin/users/' + encodeURIComponent(id) + '/2fa/reset'), '2段階認証を解除した'))));
     ops.push(mk('key', 'パスワード再設定', '', async () => {
       const done = await BC.passwordDialog(u, pw => BC.api('POST', '/api/admin/users/' + encodeURIComponent(id) + '/password', { password: pw }));
       if (done) { BC.afterUserChange(); BC.refreshOpenUser(); }

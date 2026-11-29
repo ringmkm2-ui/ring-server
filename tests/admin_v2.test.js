@@ -319,6 +319,9 @@ test('session revoke: 指定した端末だけ失効する。他人のsidは404'
 
 test('posts: 一覧・検索・delete・restore', async () => {
   const { alice, bob } = U;
+  // 前のテスト(users/:id)の投稿と同じ秒にならないよう間を空ける。SQLiteの時刻は秒単位で、
+  // 同じ秒だと並び順が決まらず、2件目を取るページングの確認が揺れていた
+  await sleep(1100);
   const pa = (await alice.call('POST', '/api/posts', { text: `ゆうやけ ${TAG} 100%_ok` })).data.post;
   await sleep(1100); // SQLiteは秒単位なので、新しい順が決まるよう間を空ける
   const pb = (await bob.call('POST', '/api/posts', { text: `ひるね ${TAG}` })).data.post;

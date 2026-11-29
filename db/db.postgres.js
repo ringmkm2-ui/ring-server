@@ -121,6 +121,8 @@ async function initDB() {
       )
     `);
     await pool.query('ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked_reason TEXT');
+    // 端末の秘密鍵を見せたセッションか(utils/deviceKeys.js)。NULL はこの仕組みより前のセッション
+    await pool.query('ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS key_proven INTEGER');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)');
     // 端末をまたいで同じになるユーザー設定(プライバシー・通話・セキュリティ)。
     // 中身はJSON1本。キーの増減でマイグレーションが要らないようにしている。
@@ -526,6 +528,16 @@ async function initDB() {
     await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_ckd_unique ON community_key_distributions(community_id, user_id, key_version)');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_cmsg_channel ON community_messages(channel_id, created_at)');
     await pool.query('CREATE INDEX IF NOT EXISTS idx_cmembers_user ON community_members(user_id)');
+    // 管理者が外した人を、同じ招待コードで入り直させない
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS community_bans (
+        community_id TEXT NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL,
+        banned_by TEXT,
+        created_at TIMESTAMP DEFAULT now(),
+        PRIMARY KEY (community_id, user_id)
+      )
+    `);
   } catch (e) {
     console.log('[db] communities migration skip:', e.message);
   }

@@ -136,22 +136,7 @@ router.post('/delete', verifyToken, mediaUploadLimiter, asyncHandler(async (req,
   }
 
   try {
-    const timestamp = Math.floor(Date.now() / 1000);
-    const params = { public_id: publicId, api_key: CLOUDINARY_API_KEY, timestamp };
-    params.signature = generateCloudinarySig(params);
-
-    const formData = new URLSearchParams();
-    Object.entries(params).forEach(([key, value]) => formData.append(key, value));
-
-    const response = await fetch(
-      `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/resources/image/upload`,
-      { method: 'DELETE', body: formData, signal: AbortSignal.timeout(12000) }
-    );
-
-    if (!response.ok) {
-      console.error('[cloudinary] Delete failed:', response.status);
-      return res.status(502).json({ error: 'Delete failed' });
-    }
+    await require('../utils/mediaCleanup').destroyCloudinary(publicId);
     res.json({ ok: true });
   } catch (e) {
     console.error('[cloudinary] Delete error:', e.message);
