@@ -1030,6 +1030,7 @@ router.post('/:groupId/messages/:msgId/delete', verifyToken, asyncHandler(async 
 
   const now = new Date().toISOString();
   await db.run('UPDATE group_messages SET deleted_at = ? WHERE id = ?', [now, msgId]);
+  require('../utils/mediaCleanup').cleanupDeletedMessage(msg.sender_id, msg.content, { groupId });
 
   // グループメンバーに通知
   const { broadcastToUser } = require('../ws/wsServer');

@@ -128,6 +128,10 @@ router.post('/join', verifyToken, joinLimiter, asyncHandler(async (req, res) => 
     [community.id, req.user.userId]
   );
   if (existing) return res.json({ ok: true, already: true, communityId: community.id, name: community.name });
+  // 管理者に出入り禁止にされた人は入れない(無効なコードと同じ応答にして、禁止されたことは知らせない)
+  if (await db.get('SELECT 1 AS x FROM community_bans WHERE community_id = ? AND user_id = ?', [community.id, req.user.userId])) {
+    return res.status(404).json({ error: '招待コードが無効です' });
+  }
 
   await db.run(
     'INSERT INTO community_members (community_id, user_id, role) VALUES (?, ?, ?)',
@@ -394,8 +398,66 @@ router.post('/:id/delete', verifyToken, asyncHandler(async (req, res) => {
   await db.run('DELETE FROM community_key_distributions WHERE community_id = ?', [id]);
   await db.run('DELETE FROM community_channels WHERE community_id = ?', [id]);
   await db.run('DELETE FROM community_members WHERE community_id = ?', [id]);
+  await db.run('DELETE FROM community_bans WHERE community_id = ?', [id]);
   await db.run('DELETE FROM communities WHERE id = ?', [id]);
   res.json({ ok: true });
+}));
+
+// --- メンバーの管理(オーナーと管理者) ---
+// 以前はメンバーを外す手段も招待コードを変える手段も無く、荒らしや、コードが漏れた時に止めようがなかった
+async function roleOf(communityId, userId) {
+  const r = await db.get('SELECT role FROM community_members WHERE community_id = ? AND user_id = ?', [communityId, userId]);
+  return r ? r.role : null;
+}
+async function requireManager(req, res) {
+  const c = await db.get('SELECT id, owner_id FROM communities WHERE id = ?', [req.params.id]);
+  if (!c) { res.status(404).json({ error: 'コミュニティが見つかりません' }); return null; }
+  const role = await roleOf(c.id, req.user.userId);
+  if (c.owner_id !== req.user.userId && role !== 'admin') { res.status(403).json({ error: '管理者だけができます' }); return null; }
+  return { c, isOwner: c.owner_id === req.user.userId };
+}
+
+// メンバーを外す。ban: true なら出入り禁止にもする(同じ招待コードでも入れない)
+router.post('/:id/members/:userId/remove', verifyToken, asyncHandler(async (req, res) => {
+  const m = await requireManager(req, res); if (!m) return;
+  const target = String(req.params.userId || '');
+  if (target === req.user.userId) return res.status(400).json({ error: '自分は外せません。退出してください' });
+  if (target === m.c.owner_id) return res.status(403).json({ error: 'オーナーは外せません' });
+  const role = await roleOf(m.c.id, target);
+  // 管理者を外せるのはオーナーだけ
+  if (role === 'admin' && !m.isOwner) return res.status(403).json({ error: '管理者を外せるのはオーナーだけです' });
+  if (role) {
+    await db.run('DELETE FROM community_members WHERE community_id = ? AND user_id = ?', [m.c.id, target]);
+    // 外した人は今の鍵を持っているので、次に誰かが開いた時に作り直させる(退出と同じ)
+    try { await db.run('UPDATE communities SET rekey_needed = ? WHERE id = ?', [true, m.c.id]); } catch (e) {}
+  }
+  if (req.body && req.body.ban === true) {
+    await db.run('INSERT INTO community_bans (community_id, user_id, banned_by) VALUES (?, ?, ?) ON CONFLICT(community_id, user_id) DO NOTHING', [m.c.id, target, req.user.userId]);
+  }
+  if (!role && !(req.body && req.body.ban === true)) return res.status(404).json({ error: 'メンバーが見つかりません' });
+  res.json({ ok: true, removed: !!role, banned: req.body && req.body.ban === true, rekeyNeeded: !!role });
+}));
+
+// 出入り禁止の一覧と解除
+router.get('/:id/bans', verifyToken, asyncHandler(async (req, res) => {
+  const m = await requireManager(req, res); if (!m) return;
+  const bans = await db.all(
+    `SELECT b.user_id AS id, u.display_name, b.created_at FROM community_bans b LEFT JOIN users u ON u.id = b.user_id
+     WHERE b.community_id = ? ORDER BY b.created_at DESC LIMIT 200`, [m.c.id]);
+  res.json({ ok: true, bans });
+}));
+router.post('/:id/bans/:userId/remove', verifyToken, asyncHandler(async (req, res) => {
+  const m = await requireManager(req, res); if (!m) return;
+  await db.run('DELETE FROM community_bans WHERE community_id = ? AND user_id = ?', [m.c.id, String(req.params.userId || '')]);
+  res.json({ ok: true });
+}));
+
+// 招待コードを作り直す。古いコードはその場で使えなくなる
+router.post('/:id/invite/rotate', verifyToken, asyncHandler(async (req, res) => {
+  const m = await requireManager(req, res); if (!m) return;
+  const code = generateInviteCode();
+  await db.run('UPDATE communities SET invite_code = ? WHERE id = ?', [code, m.c.id]);
+  res.json({ ok: true, inviteCode: code });
 }));
 
 // =====================================================================

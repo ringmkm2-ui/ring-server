@@ -100,6 +100,7 @@ const urlsToCache = [
   '/js/session.js',
   '/js/pasteMedia.js',
   '/js/keyBackup.js',
+  '/js/sessionProof.js',
   '/js/actions.js',
   '/js/i18n.js',
   '/js/nacl.min.js',

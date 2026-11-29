@@ -71,6 +71,12 @@ async function decide(req, res, kind) {
   if (kind === 'approve') await deviceKeys.announce(req.user.userId);
   res.json({ ok: true });
 }
+// このログイン(セッション)が、有効な端末の鍵の秘密鍵を持っていることを見せる。見せるまで送信できない
+router.post('/session-proof', prekeyLimiter, asyncHandler(async (req, res) => {
+  if (!proved(req)) return res.status(403).json({ error: 'この端末では操作できません' });
+  await deviceKeys.markSessionProven(req.user.userId, req.user.sid);
+  res.json({ ok: true });
+}));
 router.post('/approve', prekeyLimiter, asyncHandler((req, res) => decide(req, res, 'approve')));
 router.post('/reject', prekeyLimiter, asyncHandler((req, res) => decide(req, res, 'reject')));
 
