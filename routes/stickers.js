@@ -267,6 +267,7 @@ router.post('/packs', verifyToken, asyncHandler(async (req, res) => {
   const cnt = await db.get('SELECT COUNT(*) AS n FROM sticker_packs WHERE owner_id = ? AND deleted_at IS NULL', [me]);
   if (Number(cnt && cnt.n) >= MAX_PACKS_PER_USER) return res.status(400).json({ error: `作れるスタンプは${MAX_PACKS_PER_USER}個までです` });
   const id = uuidv4();
+  require('../utils/auditLog').mark({ action: 'sticker_pack.create', target: 'sticker_pack:' + id });
   await db.run('INSERT INTO sticker_packs (id, owner_id, title, description, is_public) VALUES (?, ?, ?, ?, ?)',
     [id, me, title, clean(b.description, 200), b.isPublic === false ? 0 : 1]);
   // 作った人のマイスタンプには最初から入れる
@@ -298,6 +299,7 @@ router.delete('/packs/:id', verifyToken, asyncHandler(async (req, res) => {
   const p = await ownPack(req, res);
   if (!p) return;
   // 画像は残す(もう送ったトークの中のスタンプは見えたままにする)。ショップ・マイスタンプからは消える
+  require('../utils/auditLog').mark({ action: 'sticker_pack.delete', target: 'sticker_pack:' + p.id });
   await db.run('UPDATE sticker_packs SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?', [p.id]);
   await db.run('DELETE FROM user_sticker_packs WHERE pack_id = ?', [p.id]);
   res.json({ ok: true });
@@ -311,6 +313,7 @@ router.post('/packs/:id/stickers', verifyToken, uploadLimiter, asyncHandler(asyn
   if (!parsed || parsed.buf.length > MAX_STICKER_BYTES) return res.status(400).json({ error: '画像の形式またはサイズが正しくありません(png/jpeg/webp/gif、800KBまで)' });
   const cnt = await db.get('SELECT COUNT(*) AS n, MAX(position) AS m FROM stickers WHERE pack_id = ? AND deleted_at IS NULL', [p.id]);
   if (Number(cnt && cnt.n) >= MAX_STICKERS_PER_PACK) return res.status(400).json({ error: `1つのスタンプに入れられるのは${MAX_STICKERS_PER_PACK}個までです` });
+  require('../utils/auditLog').mark({ action: 'sticker.upload', target: 'sticker_pack:' + p.id });
   const url = await storeIcon(parsed.buf, parsed.mime, baseUrl(req), { folder: 'brochat/stickers', size: 320 });
   const id = uuidv4();
   const animated = parsed.mime === 'image/gif' || (parsed.mime === 'image/webp' && parsed.buf.includes(Buffer.from('ANIM'))) ? 1 : 0;
