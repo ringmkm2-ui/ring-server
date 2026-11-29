@@ -93,13 +93,26 @@ describe('他人の情報', () => {
     assert.equal((await a.call('POST', '/api/auth/google-contacts/sync', { accessToken: 'x' })).status, 410);
   });
 
-  test('Googleログイン(アプリ): 確認番号がアプリ側とブラウザ側で同じ', async () => {
+  test('Googleログイン(アプリ): 確認番号はブラウザに出さず、打ち込ませる。違う番号は3回で捨てる', async () => {
     const st = await S.req('POST', '/api/auth/google/app-start', { body: {} });
     assert.equal(st.status, 200);
     assert.match(String(st.data.code), /^\d{4}$/);
     const c = await S.req('GET', '/api/auth/google/app-code?state=' + st.data.state);
-    assert.equal(c.data.code, st.data.code);
-    // 確認番号を出すAPIからはトークンも pollKey も出ない
-    assert.ok(!('pollKey' in c.data));
+    assert.equal(c.status, 200);
+    // ブラウザ側(URLを踏まされた人)には番号もトークンも pollKey も出ない
+    assert.ok(!('code' in c.data)); assert.ok(!('pollKey' in c.data));
+    assert.equal(c.data.needsCode, true);
+    const wrong = st.data.code === '1111' ? '2222' : '1111';
+    // 番号が違えば、Googleの結果を確かめる前に断る
+    let r = await S.req('POST', '/api/auth/google/app-relay', { body: { state: st.data.state, idToken: 'x', code: wrong } });
+    assert.equal(r.status, 400); assert.equal(r.data.code, 'BAD_CODE');
+    r = await S.req('POST', '/api/auth/google/app-relay', { body: { state: st.data.state, idToken: 'x' } });
+    assert.equal(r.data.code, 'BAD_CODE');
+    r = await S.req('POST', '/api/auth/google/app-relay', { body: { state: st.data.state, idToken: 'x', code: wrong } });
+    assert.equal(r.data.code, 'CODE_EXPIRED');
+    // 捨てたので、正しい番号でももう使えない
+    r = await S.req('POST', '/api/auth/google/app-relay', { body: { state: st.data.state, idToken: 'x', code: st.data.code } });
+    assert.equal(r.status, 400); assert.ok(!r.data.code);
+    assert.equal((await S.req('GET', '/api/auth/google/app-code?state=' + st.data.state)).status, 404);
   });
 });

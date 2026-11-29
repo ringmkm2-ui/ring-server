@@ -88,14 +88,39 @@ async function isPending(userId, publicKey) {
   const r = await statusOf(userId, publicKey);
   return enabled() && r.status === 'pending' && (r.approveAfter || 0) > Date.now();
 }
-// 承認待ちの端末でログインしたセッションか。暗号文の形式に関係なく、送信と編集をここで止める
+// 新しいログインで、端末の秘密鍵を持っていることを見せる必要があるか。
+// 最近使われた鍵がある人だけ(端末が1台も無い人は、承認できる端末も無い)。数え方は touch と同じ
+const proofEnabled = () => enabled() && process.env.SESSION_KEY_PROOF !== 'off';
+async function sessionNeedsProof(userId) {
+  if (!proofEnabled()) return false;
+  const r = await db.get(
+    "SELECT 1 AS ok FROM user_pubkeys WHERE user_id = ? AND status <> 'pending' AND last_seen_at > ? LIMIT 1",
+    [userId, Date.now() - ACTIVE_MS]
+  );
+  return !!r;
+}
+// セッションが有効な鍵の秘密鍵を持っていると確かめられた(routes/devices.js の session-proof)
+async function markSessionProven(userId, sid) {
+  if (!sid) return;
+  await db.run('UPDATE user_sessions SET key_proven = 1 WHERE id = ? AND user_id = ?', [sid, userId]);
+}
+
+// 承認待ちの端末でログインしたセッションか。暗号文の形式に関係なく、送信と編集をここで止める。
+// 鍵を登録しないまま使うセッションも同じに扱う。以前は承認待ちになるのは「新しい鍵を登録したセッション」だけで、
+// パスワードを盗んだ人は鍵を登録しなければ(あるいは本人の公開鍵をそのまま登録すれば)止められずに送れていた。
+// key_proven が NULL の行は、この仕組みより前に作られたセッション(ログインし直させないよう、そのまま通す)
 async function isPendingSession(userId, sid) {
   if (!sid || !enabled()) return false;
   const r = await db.get(
     "SELECT 1 AS ok FROM user_pubkeys WHERE user_id = ? AND pending_sid = ? AND status = 'pending' AND approve_after > ? LIMIT 1",
     [userId, sid, Date.now()]
   );
-  return !!r;
+  if (r) return true;
+  if (!proofEnabled()) return false;
+  const s = await db.get('SELECT key_proven FROM user_sessions WHERE id = ? AND user_id = ?', [sid, userId]);
+  if (!s || s.key_proven == null || Number(s.key_proven) !== 0) return false;
+  // ログインした後で端末が全部止まった(45日使っていない)人は、承認できる端末が無いので通す
+  return sessionNeedsProof(userId);
 }
 // グループとコミュニティの送信にも同じ確認を入れるための部品
 async function requireApprovedSession(req, res, next) {
@@ -189,4 +214,4 @@ async function announce(userId) {
   } catch (e) { console.error('[deviceKeys] announce failed:', e.message); }
 }
 
-module.exports = { touch, activeKeys, activeKeysMany, clearAll, newestKeyAt, statusOf, isPending, isPendingSession, requireApprovedSession, listPending, approve, reject, announce, codeFor, enabled };
+module.exports = { sessionNeedsProof, markSessionProven, touch, activeKeys, activeKeysMany, clearAll, newestKeyAt, statusOf, isPending, isPendingSession, requireApprovedSession, listPending, approve, reject, announce, codeFor, enabled };

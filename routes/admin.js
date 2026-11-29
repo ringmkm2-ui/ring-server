@@ -301,6 +301,16 @@ router.post('/users/:id/sessions/:sid/revoke', asyncHandler(async (req, res) => 
   res.json({ ok: true });
 }));
 
+// 2段階認証を外す。認証アプリと予備コードをなくした本人や、パスワードの無いアカウント(Google)に
+// 他人が2段階認証を入れて締め出した時に、運営が本人確認をしてから戻せるようにする(以前は戻す手段が無かった)
+router.post('/users/:id/2fa/reset', asyncHandler(async (req, res) => {
+  const u = await findUser(req.params.id);
+  if (!u) return res.status(404).json({ error: 'ユーザーが見つかりません' });
+  await db.run('UPDATE users SET totp_enabled = ?, totp_secret = NULL, totp_last_step = 0, backup_codes = NULL WHERE id = ?', [false, u.id]);
+  await audit(req, 'user.2fa_reset', userTarget(u), '2段階認証を解除');
+  res.json({ ok: true });
+}));
+
 // パスワードを強制的に再設定(全端末ログアウトも兼ねる)
 router.post('/users/:id/password', asyncHandler(async (req, res) => {
   const u = await findUser(req.params.id);

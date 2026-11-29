@@ -282,6 +282,7 @@ router.delete('/:postId', verifyToken, asyncHandler(async (req, res) => {
   // ドライブに置いた動画は、投稿を消したら一緒に消す(容量を空ける)
   const did = driveIdOf(post.media_url);
   if (did) require('./drive').removeOwned(req.user.userId, did).catch(e => console.warn('[posts] drive remove failed:', e.message));
+  else require('../utils/mediaCleanup').cleanupDeletedPost(req.user.userId, post.media_url);
   res.json({ ok: true });
 }));
 

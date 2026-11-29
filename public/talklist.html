@@ -888,6 +888,7 @@ html.reduce-motion .inv-seg::before{transition:none}
 </style>
 <script src="/js/nacl.min.js"></script>
 <script src="/js/nacl-util.min.js"></script>
+<script defer src="/js/sessionProof.js"></script>
 <script src="/js/e2eMulti.js"></script>
 <script src="/js/ratchet.js"></script>
 <script src="/js/ratchetClient.js"></script>
@@ -1106,7 +1107,7 @@ window.ensureGroupCrypto = (function () {
       </section>
     </main>
   </div>
-  <div class="version-badge">Bro Chat v2.2.3</div>
+  <div class="version-badge">Bro Chat v2.2.4</div>
 </div>
 <!-- 全画面で重ねる視聴ページ/チャンネルページ。変形(transform)やぼかしを持つ親の中に置くと
      position:fixed が親の枠に閉じ込められ、下のタブバーも上に出てしまうので、bodyの直下に置く -->
@@ -3557,8 +3558,15 @@ function renderSecSetup(r) {
   secBody.appendChild(code);
   const pwBox = r.needsPassword ? secInput(t2('sec_current_password', '今のパスワード'), { type: 'password' }) : null;
   if (pwBox) secBody.appendChild(pwBox);
+  // パスワードの無いアカウントは、メールに届いた確認コードで本人か確かめる
+  let mailBox = null;
+  if (r.needsEmailCode) {
+    secBody.appendChild(secNode('p', t2('twofa_email_code', 'メールに届いた確認コード'), 'font-size:13px;margin:14px 0 4px;opacity:.7'));
+    mailBox = secInput('123456', { numeric: true, max: 6 });
+    secBody.appendChild(mailBox);
+  }
   secBody.appendChild(secButton(t2('twofa_enable_btn', '有効にする'), 'savebtn', async () => {
-    const res = await api('/api/auth/2fa/enable', { method: 'POST', body: JSON.stringify({ code: code._input.value, password: pwBox ? pwBox._input.value : undefined }) });
+    const res = await api('/api/auth/2fa/enable', { method: 'POST', body: JSON.stringify({ code: code._input.value, password: pwBox ? pwBox._input.value : undefined, emailCode: mailBox ? mailBox._input.value : undefined }) });
     if (!res.ok) { alert(res.error || 'error'); return; }
     renderSecBackup(res.backupCodes);
   }));

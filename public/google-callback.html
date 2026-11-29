@@ -30,44 +30,50 @@
   }
   if (!idToken || !state) { fail('Googleから情報を受け取れませんでした。アプリからやり直してください'); return; }
   // 他人に送られたURLでログインさせられる(乗っ取られる)のを防ぐため、
-  // アプリに出ている確認番号と同じかを見てもらってから進める
+  // アプリに出ている確認番号を打ち込んでもらう。番号はアプリを開いている本人にしか見えない
   try {
     var cr = await fetch('/api/auth/google/app-code?state=' + encodeURIComponent(state));
     var cd = await cr.json();
     if (!cr.ok) { fail(cd.error || '有効時間が切れました。アプリからやり直してください'); return; }
-    if (cd.code) {
-      document.getElementById('ic').setAttribute('stroke', '#007aff');
-      document.getElementById('t').textContent = '確認番号 ' + cd.code;
-      document.getElementById('m').textContent = 'Bro Chatのアプリに同じ番号が出ていますか? 自分で今ログインを始めた時だけ進んでください。心当たりが無ければこの画面を閉じてください。';
-      var ok = await new Promise(function (resolve) {
-        var box = document.createElement('div');
-        box.style.cssText = 'display:flex;gap:10px;margin-top:18px';
-        var no = document.createElement('button'); no.textContent = 'やめる';
-        var yes = document.createElement('button'); yes.textContent = 'ログインする';
-        [no, yes].forEach(function (b) { b.type = 'button'; b.style.cssText = 'flex:1;padding:12px;border-radius:12px;border:0;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit'; });
-        no.style.background = '#e2e8f0'; no.style.color = '#334155';
-        yes.style.background = '#007aff'; yes.style.color = '#fff';
-        no.onclick = function () { resolve(false); }; yes.onclick = function () { resolve(true); };
-        box.append(no, yes);
-        document.querySelector('.c').appendChild(box);
-      });
-      document.querySelector('.c').lastChild.remove();
-      if (!ok) { fail('ログインをやめました。この画面は閉じて大丈夫です'); return; }
-      document.getElementById('ic').setAttribute('stroke', '#10b981');
-      document.getElementById('t').textContent = '処理中';
-      document.getElementById('m').textContent = '少しお待ちください';
-    }
   } catch (e) { fail('通信に失敗しました'); return; }
-  try {
-    var r = await fetch('/api/auth/google/app-relay', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ state: state, idToken: idToken })
-    });
-    var d = await r.json();
-    if (!r.ok) { fail(d.error || 'ログインできませんでした'); return; }
-    document.getElementById('t').textContent = 'ログインできました';
-    document.getElementById('m').textContent = 'このブラウザを閉じて、Bro Chatのアプリに切り替えてください';
-  } catch (e) { fail('通信に失敗しました'); }
+  var card = document.querySelector('.c');
+  document.getElementById('ic').setAttribute('stroke', '#007aff');
+  document.getElementById('t').textContent = '確認番号を入力';
+  document.getElementById('m').textContent = 'Bro Chatのアプリに出ている4桁の番号を入力してください。自分でアプリからログインを始めていないなら、何も入力せずにこの画面を閉じてください。誰かに番号を教えられても入力しないでください。';
+  var box = document.createElement('div');
+  box.style.cssText = 'display:flex;flex-direction:column;gap:10px;margin-top:18px';
+  var inp = document.createElement('input');
+  inp.type = 'text'; inp.inputMode = 'numeric'; inp.maxLength = 4; inp.autocomplete = 'one-time-code';
+  inp.setAttribute('aria-label', '確認番号');
+  inp.style.cssText = 'padding:12px;border-radius:12px;border:1px solid #cbd5e1;font-size:22px;letter-spacing:8px;text-align:center;font-family:ui-monospace,Menlo,monospace';
+  var err = document.createElement('div'); err.style.cssText = 'font-size:13px;color:#ef4444;min-height:18px';
+  var yes = document.createElement('button'); yes.type = 'button'; yes.textContent = 'ログインする';
+  yes.style.cssText = 'padding:12px;border-radius:12px;border:0;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit;background:#007aff;color:#fff';
+  box.append(inp, err, yes);
+  card.appendChild(box);
+  inp.focus();
+  async function send() {
+    var code = inp.value.replace(/\D/g, '');
+    if (code.length !== 4) { err.textContent = '4桁の番号を入力してください'; return; }
+    yes.disabled = true;
+    try {
+      var r = await fetch('/api/auth/google/app-relay', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: state, idToken: idToken, code: code })
+      });
+      var d = await r.json();
+      if (!r.ok) {
+        if (d.code === 'BAD_CODE') { err.textContent = d.error; yes.disabled = false; inp.value = ''; inp.focus(); return; }
+        box.remove(); fail(d.error || 'ログインできませんでした'); return;
+      }
+      box.remove();
+      document.getElementById('ic').setAttribute('stroke', '#10b981');
+      document.getElementById('t').textContent = 'ログインできました';
+      document.getElementById('m').textContent = 'このブラウザを閉じて、Bro Chatのアプリに切り替えてください';
+    } catch (e) { err.textContent = '通信に失敗しました'; yes.disabled = false; }
+  }
+  yes.addEventListener('click', send);
+  inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') send(); });
 })();
 </script>
 </body>

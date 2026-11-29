@@ -494,6 +494,7 @@ html.reduce-motion .ud-line,html.reduce-motion .ud-txt,html.reduce-motion .call-
 <script defer src="/js/fileCard.js"></script>
 <script src="/js/nacl.min.js"></script>
 <script src="/js/nacl-util.min.js"></script>
+<script defer src="/js/sessionProof.js"></script>
 <script src="/js/e2eMulti.js"></script>
 <script src="/js/lineImport.js"></script>
 <script src="/js/ratchet.js"></script>
@@ -520,7 +521,7 @@ html.reduce-motion .ud-line,html.reduce-motion .ud-txt,html.reduce-motion .call-
   </defs>
 </svg>
 <div class="phone-container">
-  <div class="version-badge">Bro Chat v2.2.3</div>
+  <div class="version-badge">Bro Chat v2.2.4</div>
   <div class="bg-orb orb-1"></div>
   <div class="bg-orb orb-2"></div>
   <div class="bg-orb orb-3"></div>
@@ -988,6 +989,7 @@ async function registerMyPublicKey(keyPair) {
       method: 'POST',
       body: JSON.stringify({ publicKey: nacl.util.encodeBase64(keyPair.publicKey) })
     });
+    if (window.BcSessionProof) window.BcSessionProof.run();
   } catch (err) {
     console.error('公開鍵登録エラー:', err);
   }

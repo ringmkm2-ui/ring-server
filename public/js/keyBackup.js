@@ -334,6 +334,7 @@
       localStorage.setItem(ringName(), JSON.stringify(ring));
       // 公開鍵を戻す。これで相手は以後この鍵宛てに暗号化する
       await http('POST', '/api/friends/publickey', { publicKey: b64e(new Uint8Array(canon.publicKey)) });
+      if (window.BcSessionProof) window.BcSessionProof.run();
     }
     // グループの身元鍵とグループ鍵
     if (data.identity) {

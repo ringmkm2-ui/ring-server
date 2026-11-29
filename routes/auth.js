@@ -104,7 +104,7 @@ async function finishLogin(user, extra = {}, meta) {
   return sessionResponse(user, extra, meta);
 }
 
-async function sendEmailCode(username) {
+async function sendEmailCode(username, ip = null) {
   const row = await db.get('SELECT last_sent_ms FROM email_codes WHERE username = ?', [username]);
   const now = Date.now();
   if (row && now - Number(row.last_sent_ms || 0) < EMAIL_CODE_COOLDOWN_MS) {
@@ -114,7 +114,7 @@ async function sendEmailCode(username) {
   }
   // 上限を超えたら、送らずに成功と同じ形で返す(呼び出し側の応答は変わらない)。
   // エラーにすると、登録やログインの応答の違いから「そのアドレスが何に使われているか」を探られる
-  if (!(await takeMailQuota(username, 'signup'))) {
+  if (!(await takeMailQuota(username, 'signup', ip))) {
     console.warn('[auth] メールの上限に達したので認証コードを送りませんでした');
     return;
   }
@@ -129,6 +129,37 @@ async function sendEmailCode(username) {
     subject: 'Bro Chat 認証コード',
     text: `Bro Chat の認証コードです。\n\n${code}\n\n10分以内に入力してください。心当たりがない場合はこのメールを無視してください。`,
   });
+}
+
+// パスワードの無いアカウントが2段階認証を入れる時の、メールの確認コード(1人1つ、10分、5回まで)。
+// 再起動で消えるが、その時はもう一度「設定を始める」からやり直すだけ
+const isMailLogin = (name) => typeof name === 'string' && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(name) && !/^guest_/.test(name);
+const twoFaMailCodes = new Map(); // userId -> { hash, exp, tries, sentAt }
+async function sendTwoFaMailCode(userId, to, ip) {
+  const now = Date.now();
+  const prev = twoFaMailCodes.get(userId);
+  if (prev && now - prev.sentAt < EMAIL_CODE_COOLDOWN_MS) return 'cooldown';
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  twoFaMailCodes.set(userId, { hash: sha256(code), exp: now + EMAIL_CODE_TTL_MS, tries: 0, sentAt: now });
+  if (twoFaMailCodes.size > 5000) for (const [k, v] of twoFaMailCodes) if (v.exp < now) twoFaMailCodes.delete(k);
+  if (!(await takeMailQuota(to, 'account', ip))) return 'quota';
+  await sendMail({
+    to,
+    subject: 'Bro Chat 2段階認証の設定',
+    text: `Bro Chat で2段階認証を有効にするための確認コードです。\n\n${code}\n\n10分以内に入力してください。`
+        + `心当たりがない場合は、誰かがあなたのアカウントにログインしています。設定 > セキュリティ から「全ての端末からログアウト」してください。`,
+  });
+  return 'sent';
+}
+function checkTwoFaMailCode(userId, code) {
+  const c = twoFaMailCodes.get(userId);
+  if (!c || c.exp < Date.now() || typeof code !== 'string' || !/^\d{6}$/.test(code.trim())) return false;
+  c.tries += 1;
+  if (c.tries > 5) { twoFaMailCodes.delete(userId); return false; }
+  const a = Buffer.from(sha256(code.trim())), b = Buffer.from(c.hash);
+  if (!crypto.timingSafeEqual(a, b)) return false;
+  twoFaMailCodes.delete(userId);
+  return true;
 }
 
 // 2FA総当たり対策: ユーザー単位で5回失敗したら15分ロック(IP単位のレート制限とは別)。
@@ -311,7 +342,7 @@ router.post('/register', registerLimiter, async (req, res) => {
 
   if (mailOn) {
     try {
-      await sendEmailCode(username);
+      await sendEmailCode(username, req.ip);
     } catch (e) {
       if (!e.cooldown) {
         console.error('[auth] 認証メール送信失敗:', e.message);
@@ -457,7 +488,7 @@ async function guestUpgradeStart(req, res) {
       [userId, email, hash, sha256(code), now + EMAIL_CODE_TTL_MS, now]
     );
     // 同じアドレスへのメールは、登録や再設定の分と合わせて宛先ごと・全体の上限にも数える
-    if (!(await takeMailQuota(email, 'account'))) {
+    if (!(await takeMailQuota(email, 'guest', req.ip))) {
       await db.run('DELETE FROM guest_upgrades WHERE user_id = ?', [userId]);
       return res.status(429).json({ error: '今日はもう送れません。明日もう一度お試しください' });
     }
@@ -627,7 +658,7 @@ router.post('/resend-code', loginLimiter, async (req, res) => {
     if (username && isMailConfigured()) {
       const user = await db.get('SELECT email_verify_required, email_verified_at FROM users WHERE username = ?', [username]);
       if (user && truthy(user.email_verify_required) && !user.email_verified_at) {
-        try { await sendEmailCode(username); } catch (e) { if (!e.cooldown) console.error('[auth] 再送失敗:', e.message); }
+        try { await sendEmailCode(username, req.ip); } catch (e) { if (!e.cooldown) console.error('[auth] 再送失敗:', e.message); }
       }
     }
     res.json({ ok: true });
@@ -673,7 +704,7 @@ router.post('/login', loginLimiter, async (req, res) => {
 
   if (truthy(user.email_verify_required) && !user.email_verified_at) {
     if (isMailConfigured()) {
-      try { await sendEmailCode(user.username); } catch (e) { if (!e.cooldown) console.error('[auth] 認証メール送信失敗:', e.message); }
+      try { await sendEmailCode(user.username, req.ip); } catch (e) { if (!e.cooldown) console.error('[auth] 認証メール送信失敗:', e.message); }
     }
     return res.status(403).json({ needsVerification: true, username: user.username, error: 'メールアドレスの認証が済んでいません。届いたコードを入力してください' });
   }
@@ -745,7 +776,7 @@ router.post('/forgot-password', loginLimiter, async (req, res) => {
         const now = Date.now();
         const row = await db.get('SELECT last_sent_ms FROM password_resets WHERE username = ?', [username]);
         // 宛先ごと・全体の上限を超えていたら作らず送らない(応答は同じ)
-        if ((!row || now - Number(row.last_sent_ms || 0) >= EMAIL_CODE_COOLDOWN_MS) && (await takeMailQuota(username, 'account'))) {
+        if ((!row || now - Number(row.last_sent_ms || 0) >= EMAIL_CODE_COOLDOWN_MS) && (await takeMailQuota(username, 'account', req.ip))) {
           const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
           await db.run(
             `INSERT INTO password_resets (username, code_hash, expires_ms, attempts, last_sent_ms) VALUES (?, ?, ?, 0, ?)
@@ -987,19 +1018,29 @@ router.post('/google/app-start', loginLimiter, (req, res) => {
   res.json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?' + q.toString(), redirectUri, state, pollKey, code });
 });
 
-// ブラウザ側(google-callback.html)に確認番号を出すため
+// ブラウザ側(google-callback.html)が、まだ有効なログインかを確かめるため。確認番号そのものは返さない。
+// 以前はここで番号をブラウザに出して「アプリと同じか見比べる」だけだったので、他人が始めたログインのURLを
+// 踏まされた人は、見比べずに「ログインする」を押せば、そのままアカウントを渡してしまった。
+// 今はアプリに出ている番号をブラウザで打ち込まないと進めない(打てるのは、アプリを持っている本人だけ)
 router.get('/google/app-code', loginLimiter, (req, res) => {
   const state = String(req.query.state || '');
   const pend = GOOGLE_STATE_RE.test(state) ? googleAppPending.get(state) : null;
   if (!pend) return res.status(404).json({ error: '有効時間が切れました。アプリからやり直してください' });
-  res.json({ code: pend.code || null });
+  res.json({ needsCode: true });
 });
 
 router.post('/google/app-relay', loginLimiter, async (req, res) => {
-  const { state, idToken } = req.body || {};
+  const { state, idToken, code } = req.body || {};
   const pend = typeof state === 'string' ? googleAppPending.get(state) : null;
   if (!pend || !idToken) return res.status(400).json({ error: '有効時間が切れました。アプリからやり直してください' });
   if (pend.result) return res.json({ ok: true });
+  // 4桁なので、間違いは3回まで。超えたらこのログインは捨てる(アプリからやり直す)
+  const got = Buffer.from(sha256(String(code || '').trim())), want = Buffer.from(sha256(pend.code || ''));
+  if (!crypto.timingSafeEqual(got, want)) {
+    pend.tries = (pend.tries || 0) + 1;
+    if (pend.tries >= 3) { googleAppPending.delete(state); return res.status(400).json({ error: '確認番号が違います。アプリからやり直してください', code: 'CODE_EXPIRED' }); }
+    return res.status(400).json({ error: '確認番号が違います。アプリに出ている番号を入力してください', code: 'BAD_CODE' });
+  }
   const r = await googleLoginFromIdToken(idToken, pend.nonce, reqMeta(req));
   pend.result = r;
   res.status(r.status === 200 ? 200 : r.status).json(r.status === 200 ? { ok: true } : r.body);
@@ -1189,10 +1230,22 @@ router.post('/2fa/setup', verifyToken, async (req, res) => {
     const user = await db.get('SELECT username, totp_enabled FROM users WHERE id = ?', [req.user.userId]);
     if (!user) return res.status(404).json({ error: 'ユーザーが見つかりません' });
     if (truthy(user.totp_enabled)) return res.status(400).json({ error: 'すでに有効です' });
+    const pwRow = await db.get('SELECT password_hash FROM users WHERE id = ?', [req.user.userId]);
+    const hasPw = !!(pwRow && pwRow.password_hash);
+    // パスワードの無いアカウントは、トークンだけで2段階認証を入れられると、盗んだ人に締め出される。
+    // メールアドレスのあるアカウント(Google)はメールのコードで本人か確かめる。メールも無いゲストは使えない
+    if (!hasPw && !isMailLogin(user.username)) {
+      return res.status(400).json({ error: 'ゲストのアカウントでは使えません。先にメールアドレスを登録してください', code: 'GUEST_NO_2FA' });
+    }
+    if (!hasPw) {
+      if (!isMailConfigured()) return res.status(503).json({ error: '今は確認メールを送れないため設定できません' });
+      const r = await sendTwoFaMailCode(req.user.userId, user.username, req.ip);
+      if (r === 'cooldown') return res.status(429).json({ error: '少し待ってからもう一度試してください' });
+      if (r === 'quota') return res.status(429).json({ error: '今日はこれ以上メールを送れません。時間をおいて試してください' });
+    }
     const secret = generateSecret();
     await db.run('UPDATE users SET totp_secret = ? WHERE id = ?', [secretBox.encrypt(secret), req.user.userId]);
-    const pwRow = await db.get('SELECT password_hash FROM users WHERE id = ?', [req.user.userId]);
-    res.json({ secret, uri: otpauthUri(secret, user.username), needsPassword: !!(pwRow && pwRow.password_hash) });
+    res.json({ secret, uri: otpauthUri(secret, user.username), needsPassword: hasPw, needsEmailCode: !hasPw });
   } catch (e) {
     sendServerError(res, e, '2fa-setup');
   }
@@ -1215,6 +1268,8 @@ router.post('/2fa/enable', verifyToken, loginLimiter, async (req, res) => {
       const r = await checkCurrentPassword(user.id, pw, user.password_hash);
       if (r === 'locked') return res.status(429).json(PW_CHECK_LOCKED);
       if (r !== 'ok') return res.status(403).json({ error: 'パスワードが正しくありません', code: 'PASSWORD_REQUIRED' });
+    } else if (!checkTwoFaMailCode(user.id, req.body && req.body.emailCode)) {
+      return res.status(403).json({ error: 'メールのコードが正しくありません', code: 'EMAIL_CODE_REQUIRED' });
     }
     const plainSecret = secretBox.decrypt(user.totp_secret);
     const step = plainSecret ? verifyTotp(plainSecret, req.body.code) : null;
