@@ -261,7 +261,7 @@ self.addEventListener('push', event => {
       event.waitUntil((async () => {
       let text = (await swDecrypt(cipher, senderPub, senderId)) || preview || 'メッセージ';
       // スタンプ(本文が [[stamp:ID]] だけ。自作スタンプはIDが長い符号)は中身の文字列を出さない
-      if (/^\s*\[\[stamp:[0-9a-z_.]+(\]\]\s*$|…$)/.test(text)) text = 'スタンプ';
+      if (/^\s*\[\[stamp:[^\]\s]+(\]\]\s*$|…$)/.test(text)) text = 'スタンプ';
       const options = {
         body: text,
         icon: notifIcon(senderPic),

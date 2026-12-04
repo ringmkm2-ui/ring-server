@@ -1359,7 +1359,7 @@ function createMsg(text,media,incoming,member,msgId,createdAt,isRealtime){
   }else if(text&&window.BroStamps&&BroStamps.parse(text)){
     // スタンプ: 背景なしで絵だけ置く(本文は [[stamp:ID]] のテキスト。暗号化もそのまま通る)
     bub.classList.add('stamp-bub');
-    bub.appendChild(BroStamps.el(BroStamps.parse(text),128));
+    bub.appendChild(BroStamps.el(BroStamps.parse(text),128,{tap:true}));
   }else if(text){
     const sp=document.createElement('span');sp.className='msg-text';setLinkedText(sp,text);bub.appendChild(sp);
   }

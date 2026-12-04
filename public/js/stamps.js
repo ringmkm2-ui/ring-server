@@ -5,10 +5,11 @@
 //   新しいメッセージ種別を作らないので、1:1もグループも今のE2E暗号のまま通る(サーバーは中身を知らなくていい)。
 //   古いバージョンの端末だと [[stamp:ok]] という文字がそのまま見えるだけで、壊れはしない。
 //
-// 自作スタンプ: ID が "c1.<データ>" のもの。形・色・目・口・飾り・文字・手描きの線を、
+// 自作スタンプ: ID が "c1.<データ>"(部品・文字・手描き)か "c2.<データ>"(写真入り)のもの。
+//   形・色・目・口・飾り・文字・手描きの線・写真(小さなJPEGと切り抜きの輪郭)を、
 //   全部メッセージ本文の中に入れて送る(画像のアップロードもサーバーの保存もいらない。E2Eのまま)。
 //   受け取った側は同じ部品で描き直すだけ。中身は読む時に全部検査し、決まった値以外は描かない。
-//   <データ> は 0-9 と a-z の一部(f と p を使わない32文字)だけで書く。
+//   <データ> は c1 が 0-9 と a-z の一部(32文字)、c2 が英数字の一部と -_.~!,(64文字)。どちらも f F p P を使わない。
 //   禁止語フィルタ(public/js/profanity.js / utils/moderation.js)は英字を詰めて f…ck / ph…ck を探すので、
 //   f と p が無ければ、でたらめな並びが偶然引っかかって誤BAN・伏せ字で壊れることが起きない。
 //
@@ -16,10 +17,11 @@
 //   BroStamps.parse(text)           -> 'ok' | 'c1.…' | null   (本文がスタンプ1個だけの時だけ。知らない・壊れたIDはnull)
 //   BroStamps.label(id)             -> 'OK'          (一覧・返信引用に出す名前。自作は書いた文字)
 //   BroStamps.previewText(text)     -> 'スタンプ: OK' | null   (トーク一覧用。スタンプでなければnull)
-//   BroStamps.el(id, px)            -> <span> (SVG入り。吹き出しなしで置く)
-//   BroStamps.openPicker({ onPick(id) })   下から出る選択シート(「いつもの」と「マイスタンプ」)
-//   BroStamps.openEditor({ id, onSaved(id), onSend(id) })   自作スタンプを作る・直すシート
-//   BroStamps.isCustom(id) / myList() / saveMine(id, replaceId) / removeMine(id)
+//   BroStamps.el(id, px, { tap })   -> <span> (SVG入り。吹き出しなしで置く。tap なら押すと大きく出して「マイスタンプに追加」)
+//   BroStamps.openPicker({ onPick(id) })   下から出る選択シート(「最近」「いつもの」「マイスタンプ」。LINEのように1回目で見本、もう1回で送る)
+//   BroStamps.openEditor({ id, photo, onSaved(id), onSend(id) })   自作スタンプを作る・直すシート(photo: すぐ写真を選ぶ)
+//   BroStamps.openInfo(id)          もらったスタンプを大きく出す
+//   BroStamps.isCustom(id) / myList() / recentList() / saveMine(id, replaceId) / removeMine(id)
 (function () {
   if (window.BroStamps) return;
 
@@ -123,32 +125,51 @@
   const MAX_POINTS = 700;     // 全部の線の点の合計
   const MAX_STROKE_POINTS = 255;
   const MAX_WIDTH = 16;
+  // 写真スタンプ(c2)。個人チャットは端末ごとに暗号化して並べるので(端末数×本文)、
+  // 本文の上限 64KB に端末が多い人でも収まるよう、写真は小さなJPEGにし、線も少なめにする
+  const IMG_MAX = 2800;          // JPEGのバイト数
+  const CLIP_MAX = 160;          // 切り抜きの輪郭の点の数
+  const PHOTO_MAX_STROKES = 30;
+  const PHOTO_MAX_POINTS = 300;
+  const FRAMES = ['square', 'round', 'circle', 'lasso'];
+  const IMG_X = 6, IMG_W = 108;  // 写真を置く場所(viewBox 120 の中。周りは白いふち)
 
-  // ---- 32文字の符号(f と p を使わない。上の説明を参照) ----
+  // ---- 符号(f と p を使わない。上の説明を参照) ----
+  // c1 = 32文字(5ビット)、c2 = 64文字(6ビット。写真が入って長いので詰める)。
+  // どちらも f F p P を含まない。'[' ']' と空白も使わない([[stamp:…]] の枠を壊さない)
   const ALPHA = '0123456789abcdeghijkmnqrstuvwxyz';
-  const ALPHA_IDX = Object.create(null);
-  for (let i = 0; i < ALPHA.length; i++) ALPHA_IDX[ALPHA[i]] = i;
-  function b32enc(bytes) {
-    let out = '', buf = 0, bits = 0;
+  const ALPHA64 = '0123456789ABCDEGHIJKLMNOQRSTUVWXYZabcdeghijklmnoqrstuvwxyz-_.~!,';
+  const idxOf = a => { const m = Object.create(null); for (let i = 0; i < a.length; i++) m[a[i]] = i; return m; };
+  const ALPHA_IDX = idxOf(ALPHA), ALPHA64_IDX = idxOf(ALPHA64);
+  function benc(bytes, alpha, bits) {
+    const mask = (1 << bits) - 1;
+    let out = '', buf = 0, n = 0;
     for (let i = 0; i < bytes.length; i++) {
-      buf = (buf << 8) | bytes[i]; bits += 8;
-      while (bits >= 5) { bits -= 5; out += ALPHA[(buf >> bits) & 31]; }
-      buf &= (1 << bits) - 1;
+      buf = (buf << 8) | bytes[i]; n += 8;
+      while (n >= bits) { n -= bits; out += alpha[(buf >> n) & mask]; }
+      buf &= (1 << n) - 1;
     }
-    if (bits > 0) out += ALPHA[(buf << (5 - bits)) & 31];
+    if (n > 0) out += alpha[(buf << (bits - n)) & mask];
     return out;
   }
-  function b32dec(s) {
+  function bdec(s, idx, bits) {
     const out = [];
-    let buf = 0, bits = 0;
+    let buf = 0, n = 0;
     for (let i = 0; i < s.length; i++) {
-      const v = ALPHA_IDX[s[i]];
+      const v = idx[s[i]];
       if (v === undefined) return null;
-      buf = (buf << 5) | v; bits += 5;
-      if (bits >= 8) { bits -= 8; out.push((buf >> bits) & 255); }
-      buf &= (1 << bits) - 1;
+      buf = (buf << bits) | v; n += bits;
+      if (n >= 8) { n -= 8; out.push((buf >> n) & 255); }
+      buf &= (1 << n) - 1;
     }
     return out;
+  }
+  const b32enc = b => benc(b, ALPHA, 5), b32dec = s => bdec(s, ALPHA_IDX, 5);
+  const b64enc = b => benc(b, ALPHA64, 6), b64dec = s => bdec(s, ALPHA64_IDX, 6);
+  function stdBase64(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 4096) s += String.fromCharCode.apply(null, bytes.slice(i, i + 4096));
+    return btoa(s);
   }
 
   const utf8enc = s => Array.from(new TextEncoder().encode(s));
@@ -172,13 +193,20 @@
   }
 
   // ---- 自作スタンプの中身 <-> ID ----
-  // spec: { shape, eyes, mouth, extras[], body:'#rrggbb', ink:'#rrggbb', pos:0(下)|1(真ん中), text, strokes:[{ c:'#rrggbb', w, p:[x,y,x,y…] }] }
-  //   線の座標は 0〜240 の整数(画面の 0〜120 を半分刻み)
+  // spec: { shape, eyes, mouth, extras[], body:'#rrggbb', ink:'#rrggbb', pos:0(下)|1(真ん中), text,
+  //         strokes:[{ c:'#rrggbb', w, p:[x,y,x,y…] }], photo: null | { img:[JPEGのバイト], frame, clip:[x,y,…] } }
+  //   線・切り抜きの座標は 0〜240 の整数(画面の 0〜120 を半分刻み)
+  // 並び(バイト): 形, 目, 口, 飾り(2), 体の色(3), 文字の色(3), 文字の場所, 文字の長さ, 文字…,
+  //   [c2だけ] 写真の長さ(2), JPEG…, ふちの形, 切り抜きの点の数, 点…,
+  //   線ごとに: 色(3), 太さ, 点の数, 点…
   function defaultSpec() {
-    return { shape: 'blob', eyes: 'dot', mouth: 'smile', extras: [], body: '#ffd45e', ink: INK, pos: 0, text: '', strokes: [] };
+    return { shape: 'blob', eyes: 'dot', mouth: 'smile', extras: [], body: '#ffd45e', ink: INK, pos: 0, text: '', strokes: [], photo: null };
   }
+  const isJpeg = a => a.length >= 4 && a[0] === 0xff && a[1] === 0xd8 && a[a.length - 2] === 0xff && a[a.length - 1] === 0xd9;
+  const clampPt = v => Math.max(0, Math.min(240, Math.round(v) || 0));
 
   function encodeSpec(spec) {
+    const photo = spec.photo && spec.photo.img && spec.photo.img.length ? spec.photo : null;
     const b = [];
     const si = SHAPE_KEYS.indexOf(spec.shape);
     b.push(si < 0 ? 0 : si);
@@ -192,24 +220,34 @@
     b.push(spec.pos ? 1 : 0);
     const tb = utf8enc(cleanText(spec.text || ''));
     b.push(tb.length, ...tb);
+    if (photo) {
+      const img = Array.from(photo.img);
+      b.push((img.length >> 8) & 255, img.length & 255, ...img);
+      const fi = Math.max(0, FRAMES.indexOf(photo.frame));
+      const clip = fi === 3 ? (photo.clip || []).slice(0, CLIP_MAX * 2) : [];
+      b.push(fi, clip.length >> 1);
+      for (let i = 0; i < (clip.length >> 1) * 2; i++) b.push(clampPt(clip[i]));
+    }
+    const maxS = photo ? PHOTO_MAX_STROKES : MAX_STROKES, maxP = photo ? PHOTO_MAX_POINTS : MAX_POINTS;
     let total = 0;
-    for (const st of (spec.strokes || []).slice(0, MAX_STROKES)) {
+    for (const st of (spec.strokes || []).slice(0, maxS)) {
       const pts = st.p || [];
-      const n = Math.min(Math.floor(pts.length / 2), MAX_STROKE_POINTS, MAX_POINTS - total);
+      const n = Math.min(Math.floor(pts.length / 2), MAX_STROKE_POINTS, maxP - total);
       if (n < 1) continue;
       total += n;
       b.push(...hexToRgb(HEX_RE.test(st.c) ? st.c : INK));
       b.push(Math.max(1, Math.min(MAX_WIDTH, Math.round(st.w) || 4)));
       b.push(n);
-      for (let i = 0; i < n * 2; i++) b.push(Math.max(0, Math.min(240, Math.round(pts[i]) || 0)));
+      for (let i = 0; i < n * 2; i++) b.push(clampPt(pts[i]));
     }
-    return 'c1.' + b32enc(b);
+    return photo ? 'c2.' + b64enc(b) : 'c1.' + b32enc(b);
   }
 
   // 読めない・決まりから外れたものは全部 null(描かない)
   function decodeSpec(id) {
-    if (typeof id !== 'string' || id.slice(0, 3) !== 'c1.') return null;
-    const b = b32dec(id.slice(3));
+    if (typeof id !== 'string') return null;
+    const ver = id.slice(0, 3);
+    const b = ver === 'c1.' ? b32dec(id.slice(3)) : ver === 'c2.' ? b64dec(id.slice(3)) : null;
     if (!b || b.length < 13) return null;
     let i = 0;
     const shape = SHAPE_KEYS[b[i++]];
@@ -226,15 +264,32 @@
     const text = tl ? utf8dec(b.slice(i, i + tl)) : '';
     if (text === null || text !== cleanText(text)) return null;
     i += tl;
+    let photo = null;
+    if (ver === 'c2.') {
+      if (i + 2 > b.length) return null;
+      const il = (b[i++] << 8) | b[i++];
+      if (il < 4 || il > IMG_MAX || i + il + 2 > b.length) return null;
+      const img = b.slice(i, i + il);
+      if (!isJpeg(img)) return null;
+      i += il;
+      const frame = FRAMES[b[i++]];
+      const cn = b[i++];
+      if (!frame || cn > CLIP_MAX || (frame === 'lasso' ? cn < 3 : cn !== 0) || i + cn * 2 > b.length) return null;
+      const clip = b.slice(i, i + cn * 2);
+      if (clip.some(v => v > 240)) return null;
+      i += cn * 2;
+      photo = { img, frame, clip };
+    }
+    const maxS = photo ? PHOTO_MAX_STROKES : MAX_STROKES, maxP = photo ? PHOTO_MAX_POINTS : MAX_POINTS;
     const strokes = [];
     let total = 0;
     while (i < b.length) {
-      if (i + 5 > b.length || strokes.length >= MAX_STROKES) return null;
+      if (i + 5 > b.length || strokes.length >= maxS) return null;
       const c = rgbToHex(b[i++], b[i++], b[i++]);
       const w = b[i++], n = b[i++];
       if (w < 1 || w > MAX_WIDTH || n < 1) return null;
       total += n;
-      if (total > MAX_POINTS || i + n * 2 > b.length) return null;
+      if (total > maxP || i + n * 2 > b.length) return null;
       const p = b.slice(i, i + n * 2);
       if (p.some(v => v > 240)) return null;
       i += n * 2;
@@ -243,7 +298,7 @@
     return {
       shape, eyes: ei ? EYE_KEYS[ei - 1] : '', mouth: mi ? MOUTH_KEYS[mi - 1] : '',
       extras: EXTRA_KEYS.filter((_, k) => mask & (1 << k)),
-      body, ink, pos, text, strokes,
+      body, ink, pos, text, strokes, photo,
     };
   }
 
@@ -255,10 +310,10 @@
     CACHE.set(id, s);
     return s;
   }
-  function isCustom(id) { return typeof id === 'string' && id.slice(0, 3) === 'c1.' && !!specOf(id); }
+  function isCustom(id) { return typeof id === 'string' && (id.slice(0, 3) === 'c1.' || id.slice(0, 3) === 'c2.') && !!specOf(id); }
   function known(id) { return typeof id === 'string' && (!!BY_ID[id] || isCustom(id)); }
 
-  const RE = /^\[\[stamp:([a-z0-9_]{1,24}|c1\.[0-9a-z]{8,3100})\]\]$/;
+  const RE = /^\[\[stamp:([a-z0-9_]{1,24}|c1\.[0-9a-z]{8,3100}|c2\.[0-9A-Za-z_.~!,-]{8,7000})\]\]$/;
   function parse(text) {
     if (typeof text !== 'string') return null;
     const m = RE.exec(text.trim());
@@ -307,12 +362,54 @@
     return d + 'L' + X(n - 1) + ' ' + Y(n - 1);
   }
 
+  // 閉じた輪郭(切り抜き)をなめらかに。pts は [x,y,…]、sc を掛けた値が座標
+  function closedPath(pts, sc) {
+    const n = pts.length >> 1;
+    const P = k => [pts[(k % n) * 2] * sc, pts[(k % n) * 2 + 1] * sc];
+    const f = v => v.toFixed(1);
+    const mid = k => { const a = P(k), b = P(k + 1); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+    const m0 = mid(n - 1);
+    let d = 'M' + f(m0[0]) + ' ' + f(m0[1]);
+    for (let k = 0; k < n; k++) { const a = P(k), m = mid(k); d += 'Q' + f(a[0]) + ' ' + f(a[1]) + ' ' + f(m[0]) + ' ' + f(m[1]); }
+    return d + 'Z';
+  }
+  function rrect(x, y, w, h, r) {
+    const f = v => (+v.toFixed(1));
+    return 'M' + f(x + r) + ' ' + f(y) + 'H' + f(x + w - r) + 'A' + f(r) + ' ' + f(r) + ' 0 0 1 ' + f(x + w) + ' ' + f(y + r) +
+      'V' + f(y + h - r) + 'A' + f(r) + ' ' + f(r) + ' 0 0 1 ' + f(x + w - r) + ' ' + f(y + h) +
+      'H' + f(x + r) + 'A' + f(r) + ' ' + f(r) + ' 0 0 1 ' + f(x) + ' ' + f(y + h - r) +
+      'V' + f(y + r) + 'A' + f(r) + ' ' + f(r) + ' 0 0 1 ' + f(x + r) + ' ' + f(y) + 'Z';
+  }
+  // 写真のふちの形。(x,y)から1辺sizeの正方形の中。lasso の点は sc を掛けた値が座標
+  function framePathD(frame, x, y, size, pts, sc) {
+    if (frame === 'lasso' && pts && pts.length >= 6) return closedPath(pts, sc);
+    if (frame === 'circle') { const r = size / 2; return 'M' + x + ' ' + (y + r) + 'a' + r + ' ' + r + ' 0 1 0 ' + size + ' 0a' + r + ' ' + r + ' 0 1 0 ' + (-size) + ' 0Z'; }
+    return rrect(x, y, size, size, size * (frame === 'round' ? 0.2 : 0.06));
+  }
+  const URI_CACHE = new WeakMap();
+  let clipSeq = 0;
+  // 写真(LINEのスタンプのように白いふち付き)。JPEGはBase64にして data: で置くだけ(外へ取りに行かない)
+  function photoLayer(ph) {
+    let uri = URI_CACHE.get(ph);
+    if (!uri) { uri = 'data:image/jpeg;base64,' + stdBase64(ph.img); URI_CACHE.set(ph, uri); }
+    const d = framePathD(ph.frame, IMG_X, IMG_X, IMG_W, ph.clip, 0.5);
+    const cid = 'bstc' + (++clipSeq) + '_' + Math.floor(Math.random() * 1e6);
+    return '<path d="' + d + '" fill="#fff" stroke="rgba(0,0,0,.16)" stroke-width="9" stroke-linejoin="round"/>' +
+      '<path d="' + d + '" fill="#fff" stroke="#fff" stroke-width="6.5" stroke-linejoin="round"/>' +
+      '<clipPath id="' + cid + '"><path d="' + d + '"/></clipPath>' +
+      '<image href="' + uri + '" x="' + IMG_X + '" y="' + IMG_X + '" width="' + IMG_W + '" height="' + IMG_W + '" preserveAspectRatio="none" clip-path="url(#' + cid + ')"/>';
+  }
+
   // 自作スタンプのSVGの中身。入る値は decodeSpec で決まった物だけにしてあり、文字は esc を通す
   function customInner(s, liveStroke) {
-    // 耳は体の後ろ(頭から生えて見えるように)
-    let out = s.extras.includes('ears') ? extras.ears().replace('fill="BODY"', 'fill="' + s.body + '"') : '';
-    out += SHAPES[s.shape](s.body);
-    if (SHINE[s.shape]) out += '<path d="M32 28q8-9 20-11" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".55"/>';
+    let out = '';
+    if (s.photo) out += photoLayer(s.photo);
+    else {
+      // 耳は体の後ろ(頭から生えて見えるように)
+      if (s.extras.includes('ears')) out += extras.ears().replace('fill="BODY"', 'fill="' + s.body + '"');
+      out += SHAPES[s.shape](s.body);
+      if (SHINE[s.shape]) out += '<path d="M32 28q8-9 20-11" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" opacity=".55"/>';
+    }
     if (s.eyes && eyes[s.eyes]) out += eyes[s.eyes]();
     if (s.mouth && mouths[s.mouth]) out += mouths[s.mouth]();
     s.extras.forEach(x => { if (x !== 'ears' && extras[x]) out += extras[x](); });
@@ -350,30 +447,55 @@
       'fill="' + INK + '" stroke="#fff" stroke-width="4.5" stroke-linejoin="round" paint-order="stroke">' + cap + '</text>' +
       '</svg>';
   }
-  function el(id, px) {
+  // opts.tap = true: 押すと大きく出して「マイスタンプに追加」できる(トークの吹き出し用)。
+  // 長押し(メニュー)の後の click では開かない
+  function el(id, px, opts) {
     const s = document.createElement('span');
     s.className = 'bro-stamp';
     s.dataset.stamp = id;
     s.style.cssText = 'display:inline-block;line-height:0;width:' + (px || 120) + 'px;height:' + (px || 120) + 'px';
     s.innerHTML = svgMarkup(id, px || 120);
+    if (opts && opts.tap) {
+      s.style.cursor = 'pointer';
+      let downAt = 0;
+      s.addEventListener('pointerdown', () => { downAt = Date.now(); });
+      s.addEventListener('click', e => {
+        if (downAt && Date.now() - downAt > 450) return;
+        e.stopPropagation();
+        openInfo(id);
+      });
+    }
     return s;
   }
 
-  // ---- マイスタンプ(この端末に保存。アカウントごとに分ける) ----
+  // ---- マイスタンプ・最近(この端末に保存。アカウントごとに分ける) ----
   const MAX_MINE = 100;
-  function myKey() {
+  const MAX_RECENT = 24;
+  function uidSuffix() {
     let uid = '';
     try { uid = String(window.myUserId || localStorage.getItem('ring_userId') || ''); } catch (e) {}
-    return 'bro_my_stamps_v1' + (uid ? '_' + uid : '');
+    return uid ? '_' + uid : '';
   }
-  function myList() {
+  function myKey() { return 'bro_my_stamps_v1' + uidSuffix(); }
+  function recentKey() { return 'bro_recent_stamps_v1' + uidSuffix(); }
+  function readList(key, max) {
     try {
-      const a = JSON.parse(localStorage.getItem(myKey()) || '[]');
-      return Array.isArray(a) ? a.filter(isCustom).slice(0, MAX_MINE) : [];
+      const a = JSON.parse(localStorage.getItem(key) || '[]');
+      return Array.isArray(a) ? a.filter(known).slice(0, max) : [];
     } catch (e) { return []; }
   }
+  function myList() { return readList(myKey(), MAX_MINE).filter(isCustom); }
+  function recentList() { return readList(recentKey(), MAX_RECENT); }
   function writeMine(list) {
     try { localStorage.setItem(myKey(), JSON.stringify(list.slice(0, MAX_MINE))); return true; } catch (e) { return false; }
+  }
+  function pushRecent(id) {
+    if (!known(id)) return;
+    const list = [id].concat(recentList().filter(x => x !== id)).slice(0, MAX_RECENT);
+    try { localStorage.setItem(recentKey(), JSON.stringify(list)); } catch (e) {
+      // 写真スタンプが続いて入りきらない時は、古い方を落として入れ直す
+      try { localStorage.setItem(recentKey(), JSON.stringify(list.slice(0, 8))); } catch (e2) {}
+    }
   }
   function saveMine(id, replaceId) {
     if (!isCustom(id)) return false;
@@ -394,38 +516,55 @@
       '.bstp{--bg:#fff;--fg:#0f172a;--sub:#64748b;--line:rgba(15,23,42,.1);--fld:#eef1f5;--acc:#007aff;position:fixed;inset:0;z-index:20600;display:flex;align-items:flex-end;justify-content:center;font-family:inherit;-webkit-tap-highlight-color:transparent}' +
       'html.dark-mode .bstp{--bg:#1e293b;--fg:#e2e8f0;--sub:#94a3b8;--line:rgba(255,255,255,.1);--fld:#334155;--acc:#3b9bff}' +
       '.bstp-bd{position:absolute;inset:0;background:rgba(0,0,0,.45);opacity:0}' +
-      '.bstp-sh{position:relative;width:100%;max-width:520px;max-height:62vh;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);border-radius:18px 18px 0 0;padding:8px 0 calc(10px + env(safe-area-inset-bottom,0px));transform:translate3d(0,100%,0);will-change:transform}' +
+      '.bstp-sh{position:relative;width:100%;max-width:520px;height:min(54vh,470px);display:flex;flex-direction:column;background:var(--bg);color:var(--fg);border-radius:18px 18px 0 0;padding:8px 0 calc(10px + env(safe-area-inset-bottom,0px));transform:translate3d(0,100%,0);will-change:transform}' +
       '.bstp.on .bstp-bd{opacity:1;transition:opacity .25s ease}' +
       '.bstp.on .bstp-sh{transform:none;transition:transform .45s cubic-bezier(.2,1.05,.3,1)}' +
       '.bstp.out .bstp-bd{opacity:0;transition:opacity .2s ease}' +
       '.bstp.out .bstp-sh{transform:translate3d(0,100%,0);transition:transform .22s ease-in}' +
-      'html.reduce-motion .bstp .bstp-sh,html.reduce-motion .bstp .bstp-bd{transition:none!important}' +
-      '@media (prefers-reduced-motion:reduce){.bstp .bstp-sh,.bstp .bstp-bd{transition:none!important}}' +
+      'html.reduce-motion .bstp .bstp-sh,html.reduce-motion .bstp .bstp-bd,html.reduce-motion .bstp-pvc{transition:none!important;animation:none!important}' +
+      '@media (prefers-reduced-motion:reduce){.bstp .bstp-sh,.bstp .bstp-bd,.bstp-pvc{transition:none!important;animation:none!important}}' +
       '.bstp-grip{width:36px;height:4px;border-radius:2px;background:var(--line);margin:0 auto 8px;flex:none}' +
-      '.bstp-h{padding:2px 20px 8px;font-size:16px;font-weight:700;flex:none}' +
       '.bstp-tabs{display:flex;gap:6px;padding:0 14px 8px;flex:none}' +
-      '.bstp-tab{flex:1;min-height:36px;border:0;border-radius:10px;background:var(--fld);color:var(--sub);font:inherit;font-size:14px;font-weight:700;cursor:pointer}' +
+      '.bstp-tab{flex:1;min-width:0;min-height:38px;border:0;border-radius:10px;background:var(--fld);color:var(--sub);font:inherit;font-size:13px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;padding:0 6px;white-space:nowrap}' +
+      '.bstp-tab span{overflow:hidden;text-overflow:ellipsis}' +
+      '.bstp-tab svg{width:16px;height:16px;flex:none}' +
       '.bstp-tab[aria-selected="true"]{background:var(--acc);color:#fff}' +
-      '.bstp-g{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:4px 14px 8px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}' +
+      '.bstp-g{flex:1;display:grid;grid-template-columns:repeat(3,1fr);grid-auto-rows:max-content;align-content:start;gap:6px;padding:4px 14px 8px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}' +
       '.bstp-c{position:relative;min-width:0}' +
       '.bstp-b{display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:1;border:0;border-radius:14px;background:transparent;padding:4px;cursor:pointer;color:inherit}' +
-      '.bstp-b:active{background:var(--fld)}' +
+      '.bstp-b:active,.bstp-b.sel{background:var(--fld)}' +
       '.bstp-b svg{width:100%;height:100%;display:block;pointer-events:none}' +
       '.bstp-new{flex-direction:column;gap:4px;border:2px dashed var(--line);font:inherit;font-size:13px;font-weight:700;color:var(--sub)}' +
       '.bstp-new svg{width:34%;height:auto}' +
       '.bstp-ed{position:absolute;top:2px;right:2px;width:30px;height:30px;border:0;border-radius:15px;background:var(--bg);color:var(--sub);box-shadow:0 1px 4px rgba(0,0,0,.18);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}' +
       '.bstp-ed svg{width:15px;height:15px;pointer-events:none}' +
-      '.bstp-empty{grid-column:2/-1;align-self:center;font-size:13px;line-height:1.6;color:var(--sub);padding:0 4px}' +
+      '.bstp-empty{grid-column:1/-1;align-self:center;text-align:center;font-size:13px;line-height:1.6;color:var(--sub);padding:28px 10px}' +
+      '.bstp-c .bstp-empty{padding:0}' +
+      // タップした時の見本(LINEのように、もう一度押すと送る)
+      '.bstp-pv{position:absolute;left:0;right:0;display:flex;justify-content:center;pointer-events:none}' +
+      '.bstp-pv.up{bottom:100%;padding-bottom:12px}' +
+      '.bstp-pv.in{padding-top:8px}' +
+      '.bstp-pvc{pointer-events:auto;position:relative;background:var(--bg);border-radius:20px;padding:8px 8px 10px;box-shadow:0 10px 36px rgba(0,0,0,.28);display:flex;flex-direction:column;align-items:center;gap:6px;animation:bstpPv .28s cubic-bezier(.2,1.2,.3,1)}' +
+      '@keyframes bstpPv{from{opacity:0;transform:scale(.7)}to{opacity:1;transform:none}}' +
+      '.bstp-pvs{border:0;background:none;padding:0;cursor:pointer;line-height:0}' +
+      '.bstp-pvs svg{width:150px;height:150px;display:block}' +
+      '.bstp-send{min-width:150px;min-height:38px;border:0;border-radius:11px;background:var(--acc);color:#fff;font:inherit;font-size:15px;font-weight:700;cursor:pointer}' +
+      '.bstp-pvx{position:absolute;top:-8px;right:-8px;width:30px;height:30px;border-radius:15px;border:0;background:var(--fld);color:var(--sub);font-size:18px;line-height:1;cursor:pointer;box-shadow:0 1px 4px rgba(0,0,0,.2)}' +
       '@media (min-width:420px){.bstp-g{grid-template-columns:repeat(4,1fr)}}';
     document.head.appendChild(s);
   }
 
   const PENCIL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>';
   const PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+  const CAMERA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.6"/></svg>';
+  const ICON_RECENT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+  const ICON_STD = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5q3.5 3 7 0"/><path d="M9 10h.01M15 10h.01" stroke-width="3"/></svg>';
+  const ICON_MINE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>';
   const TAB_KEY = 'bro_stamp_tab';
 
   let cur = null;
   let editorOpen = 0;
+  let cropOpen = 0;
   function openPicker(o) {
     o = o || {};
     if (cur) cur.close(true);
@@ -433,54 +572,100 @@
     const prevFocus = document.activeElement;
     const root = document.createElement('div'); root.className = 'bstp';
     root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
-    const title = tr('stamp_title', 'スタンプ');
-    root.setAttribute('aria-label', title);
+    root.setAttribute('aria-label', tr('stamp_title', 'スタンプ'));
     const bd = document.createElement('div'); bd.className = 'bstp-bd';
     const sh = document.createElement('div'); sh.className = 'bstp-sh';
     const grip = document.createElement('div'); grip.className = 'bstp-grip';
-    const h = document.createElement('div'); h.className = 'bstp-h'; h.textContent = title;
     const tabs = document.createElement('div'); tabs.className = 'bstp-tabs'; tabs.setAttribute('role', 'tablist');
     const g = document.createElement('div'); g.className = 'bstp-g';
 
     let tab = 'std';
-    try { if (localStorage.getItem(TAB_KEY) === 'mine') tab = 'mine'; } catch (e) {}
+    try { const t = localStorage.getItem(TAB_KEY); if (t === 'mine' || t === 'recent') tab = t; } catch (e) {}
     const tabBtns = {};
-    [['std', tr('stamp_tab_std', 'いつもの')], ['mine', tr('stamp_tab_mine', 'マイスタンプ')]].forEach(([k, t]) => {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'bstp-tab'; b.textContent = t;
+    [['recent', ICON_RECENT, tr('stamp_tab_recent', '最近')], ['std', ICON_STD, tr('stamp_tab_std', 'いつもの')], ['mine', ICON_MINE, tr('stamp_tab_mine', 'マイスタンプ')]].forEach(([k, ic, t]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'bstp-tab';
+      b.innerHTML = ic + '<span>' + esc(t) + '</span>';
       b.setAttribute('role', 'tab');
-      b.addEventListener('click', () => { tab = k; try { localStorage.setItem(TAB_KEY, k); } catch (e) {} render(); });
+      b.addEventListener('click', () => { tab = k; try { localStorage.setItem(TAB_KEY, k); } catch (e) {} hidePreview(); render(); g.scrollTop = 0; });
       tabBtns[k] = b; tabs.appendChild(b);
     });
 
-    function pick(id) { close(); try { if (o.onPick) o.onPick(id); } catch (e) { console.error(e); } }
+    // 見本: 1回目のタップで大きく出し、見本か「送信」を押すと送る(同じスタンプをもう一度押しても送る)
+    let pv = null, pvId = null, pvBtn = null;
+    function hidePreview() {
+      if (pv) { pv.remove(); pv = null; }
+      if (pvBtn) pvBtn.classList.remove('sel');
+      pvId = null; pvBtn = null;
+    }
+    function showPreview(id, fromBtn) {
+      hidePreview();
+      pvId = id; pvBtn = fromBtn; if (fromBtn) fromBtn.classList.add('sel');
+      pv = document.createElement('div'); pv.className = 'bstp-pv';
+      const c = document.createElement('div'); c.className = 'bstp-pvc';
+      const big = document.createElement('button'); big.type = 'button'; big.className = 'bstp-pvs';
+      big.innerHTML = svgMarkup(id, 150); big.setAttribute('aria-label', tr('stamp_send', '送信') + ' ' + label(id));
+      big.addEventListener('click', () => pick(id));
+      const send = document.createElement('button'); send.type = 'button'; send.className = 'bstp-send';
+      send.textContent = tr('stamp_send', '送信');
+      send.addEventListener('click', () => pick(id));
+      const x = document.createElement('button'); x.type = 'button'; x.className = 'bstp-pvx'; x.textContent = '×';
+      x.setAttribute('aria-label', tr('close', '閉じる'));
+      x.addEventListener('click', hidePreview);
+      c.appendChild(big); c.appendChild(send); c.appendChild(x);
+      pv.appendChild(c);
+      // LINEのようにシートの上(トークの上)に出す。上に場所が無い小さい画面では一覧の上に重ねる
+      pv.className = 'bstp-pv up';
+      requestAnimationFrame(() => {
+        if (!pv) return;
+        if (sh.getBoundingClientRect().top < c.offsetHeight + 20) { pv.className = 'bstp-pv in'; pv.style.top = g.offsetTop + 'px'; }
+      });
+      sh.appendChild(pv);
+      try { send.focus({ preventScroll: true }); } catch (e) {}
+    }
+    function pick(id) {
+      pushRecent(id);
+      close();
+      try { if (o.onPick) o.onPick(id); } catch (e) { console.error(e); }
+    }
     function stampBtn(id) {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'bstp-b';
       b.setAttribute('aria-label', label(id));
       b.innerHTML = svgMarkup(id, 96);
-      b.addEventListener('click', () => pick(id));
+      b.addEventListener('click', () => { if (pvId === id) pick(id); else showPreview(id, b); });
       return b;
     }
-    function edit(id) {
+    function edit(id, photo) {
+      hidePreview();
       openEditor({
-        id,
+        id, photo,
         onSaved: () => render(),
         onSend: o.onPick ? nid => pick(nid) : null,
       });
     }
+    function empty(t) { const em = document.createElement('div'); em.className = 'bstp-empty'; em.textContent = t; return em; }
     function render() {
       Object.keys(tabBtns).forEach(k => tabBtns[k].setAttribute('aria-selected', String(k === tab)));
       g.textContent = '';
       if (tab === 'std') { DEFS.forEach(d => g.appendChild(stampBtn(d[0]))); return; }
-      const nb = document.createElement('button'); nb.type = 'button'; nb.className = 'bstp-b bstp-new';
-      nb.innerHTML = PLUS + '<span>' + esc(tr('stamp_create', '作る')) + '</span>';
-      nb.setAttribute('aria-label', tr('stamp_create_title', 'スタンプを作る'));
-      nb.addEventListener('click', () => edit(null));
-      const c0 = document.createElement('div'); c0.className = 'bstp-c'; c0.appendChild(nb); g.appendChild(c0);
+      if (tab === 'recent') {
+        const list = recentList();
+        if (!list.length) g.appendChild(empty(tr('stamp_recent_empty', '送ったスタンプがここに並びます')));
+        list.forEach(id => g.appendChild(stampBtn(id)));
+        return;
+      }
+      [[PLUS, tr('stamp_create', '作る'), tr('stamp_create_title', 'スタンプを作る'), false],
+        [CAMERA, tr('stamp_create_photo', '写真で作る'), tr('stamp_create_photo', '写真で作る'), true]].forEach(([ic, t, al, photo]) => {
+        const nb = document.createElement('button'); nb.type = 'button'; nb.className = 'bstp-b bstp-new';
+        nb.innerHTML = ic + '<span>' + esc(t) + '</span>';
+        nb.setAttribute('aria-label', al);
+        nb.addEventListener('click', () => edit(null, photo));
+        const c0 = document.createElement('div'); c0.className = 'bstp-c'; c0.appendChild(nb); g.appendChild(c0);
+      });
       const mine = myList();
       if (!mine.length) {
-        const em = document.createElement('div'); em.className = 'bstp-empty';
-        em.textContent = tr('stamp_mine_empty', '形・顔・色・文字を選んだり、指で描いたりして、自分だけのスタンプを作れます');
-        g.appendChild(em);
+        const c = document.createElement('div'); c.className = 'bstp-c'; c.style.alignSelf = 'center';
+        c.appendChild(empty(tr('stamp_mine_empty', '形・顔・文字を選んだり、指で描いたり、写真を切り抜いたりして作れます')));
+        g.appendChild(c);
       }
       mine.forEach(id => {
         const c = document.createElement('div'); c.className = 'bstp-c';
@@ -493,8 +678,9 @@
       });
     }
     render();
+    g.addEventListener('scroll', () => { if (pv) hidePreview(); }, { passive: true });
 
-    sh.appendChild(grip); sh.appendChild(h); sh.appendChild(tabs); sh.appendChild(g);
+    sh.appendChild(grip); sh.appendChild(tabs); sh.appendChild(g);
     root.appendChild(bd); root.appendChild(sh);
     document.body.appendChild(root);
 
@@ -508,10 +694,60 @@
       setTimeout(() => root.remove(), 260);
       try { if (prevFocus && prevFocus.focus) prevFocus.focus({ preventScroll: true }); } catch (e) {}
     }
-    function onKey(e) { if (editorOpen) return; if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
+    function onKey(e) {
+      if (editorOpen || e.key !== 'Escape') return;
+      e.preventDefault(); e.stopPropagation();
+      if (pv) hidePreview(); else close();
+    }
     document.addEventListener('keydown', onKey, true);
-    bd.addEventListener('click', () => close());
+    bd.addEventListener('click', () => { if (pv) hidePreview(); else close(); });
     cur = { close };
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.add('on')));
+  }
+
+  // ---- もらったスタンプを押した時: 大きく出して「マイスタンプに追加」 ----
+  function openInfo(id) {
+    if (!known(id) || document.getElementById('bro-stamp-info')) return;
+    css(); annCss();
+    const custom = isCustom(id);
+    const prevFocus = document.activeElement;
+    const root = document.createElement('div'); root.className = 'bsta'; root.id = 'bro-stamp-info';
+    root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true'); root.setAttribute('aria-label', label(id));
+    const bd = document.createElement('div'); bd.className = 'bsta-bd';
+    const c = document.createElement('div'); c.className = 'bsta-c';
+    const row = document.createElement('div'); row.className = 'bsta-r'; row.appendChild(el(id, 168));
+    const t = document.createElement('div'); t.className = 'bsta-s'; t.textContent = label(id);
+    const sub = document.createElement('div'); sub.style.cssText = 'margin-top:2px;font-size:13px;opacity:.65';
+    sub.textContent = custom ? (id.slice(0, 3) === 'c2.' ? tr('stamp_kind_photo', '写真スタンプ') : tr('stamp_kind_custom', '手作りスタンプ')) : tr('stamp_kind_std', 'いつものスタンプ');
+    c.appendChild(row); c.appendChild(t); c.appendChild(sub);
+    let close;
+    if (custom) {
+      const has = () => myList().includes(id);
+      const add = document.createElement('button'); add.type = 'button'; add.className = 'bsta-b';
+      const sync = () => { add.textContent = has() ? tr('stamp_added', 'マイスタンプに追加済み') : tr('stamp_add', 'マイスタンプに追加'); add.disabled = has(); add.style.opacity = has() ? '.55' : ''; };
+      sync();
+      add.addEventListener('click', () => {
+        if (!saveMine(id)) { add.textContent = tr('stamp_save_fail', 'この端末に保存できませんでした(空き容量)'); return; }
+        sync();
+        try { if (window.LiquidGlass) window.LiquidGlass.haptic('light'); } catch (e) {}
+      });
+      c.appendChild(add);
+    }
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'bsta-b bsta-b2'; x.textContent = tr('close', '閉じる');
+    c.appendChild(x);
+    root.appendChild(bd); root.appendChild(c);
+    document.body.appendChild(root);
+    let done = false;
+    close = () => {
+      if (done) return; done = true;
+      document.removeEventListener('keydown', onKey, true);
+      root.classList.remove('on');
+      setTimeout(() => root.remove(), 280);
+      try { if (prevFocus && prevFocus.focus) prevFocus.focus({ preventScroll: true }); } catch (e) {}
+    };
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
+    document.addEventListener('keydown', onKey, true);
+    x.addEventListener('click', close); bd.addEventListener('click', close);
     requestAnimationFrame(() => requestAnimationFrame(() => root.classList.add('on')));
   }
 
@@ -559,6 +795,8 @@
       '.bste-tb{min-height:32px;flex:none;border:0;border-radius:9px;background:var(--fld);color:var(--fg);font:inherit;font-size:13px;font-weight:700;padding:0 10px;cursor:pointer}' +
       '.bste-tb[aria-pressed="true"]{background:var(--acc);color:#fff}' +
       '.bste-tb:disabled{opacity:.4;cursor:default}' +
+      '.bste-ic{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 14px}' +
+      '.bste-ic svg{width:18px;height:18px}' +
       '.bste-sep{width:1px;height:22px;background:var(--line);flex:none;margin:0 2px}' +
       '.bste-in{width:100%;box-sizing:border-box;min-height:42px;border:1px solid var(--line);border-radius:10px;background:var(--fld);color:var(--fg);font:inherit;font-size:16px;padding:8px 12px;outline:none}' +
       '.bste-in:focus{border-color:var(--acc)}' +
@@ -578,8 +816,12 @@
     const s = {
       shape: base.shape, eyes: base.eyes, mouth: base.mouth, extras: base.extras.slice(), body: base.body, ink: base.ink,
       pos: base.pos, text: base.text, strokes: base.strokes.map(x => ({ c: x.c, w: x.w, p: x.p.slice() })),
+      photo: base.photo ? { img: base.photo.img.slice(), frame: base.photo.frame, clip: base.photo.clip.slice() } : null,
     };
     let penColor = INK, penWidth = 6;
+    // 写真スタンプは本文が長くなるので、描ける量を少なくする
+    const maxStrokes = () => s.photo ? PHOTO_MAX_STROKES : MAX_STROKES;
+    const maxPoints = () => s.photo ? PHOTO_MAX_POINTS : MAX_POINTS;
 
     const prevFocus = document.activeElement;
     editorOpen++;
@@ -625,7 +867,7 @@
     pv.addEventListener('pointerdown', e => {
       if (e.button > 0) return;
       e.preventDefault();
-      if (s.strokes.length >= MAX_STROKES || totalPts() >= MAX_POINTS) { full(); return; }
+      if (s.strokes.length >= maxStrokes() || totalPts() >= maxPoints()) { full(); return; }
       try { pv.setPointerCapture(e.pointerId); } catch (er) {}
       live = { c: penColor, w: penWidth, p: ptOf(e) };
       paint();
@@ -636,10 +878,10 @@
       const n = live.p.length;
       const dx = x - live.p[n - 2], dy = y - live.p[n - 1];
       if (dx * dx + dy * dy < 9) return;
-      if (totalPts() >= MAX_POINTS) { full(); return; }
+      if (totalPts() >= maxPoints()) { full(); return; }
       if (live.p.length / 2 >= MAX_STROKE_POINTS) {
         // 1本の線の点数の上限。続きは前の点からつなげて新しい線にする
-        if (s.strokes.length + 1 >= MAX_STROKES) { full(); return; }
+        if (s.strokes.length + 1 >= maxStrokes()) { full(); return; }
         s.strokes.push(live);
         live = { c: live.c, w: live.w, p: [live.p[n - 2], live.p[n - 1]] };
       }
@@ -691,8 +933,9 @@
         bs.push(b); row.appendChild(b);
       });
       sync();
-      section(t, row);
-      return { sync, bs };
+      const sec = section(t, row);
+      choiceSyncs.push(sync);
+      return { sync, bs, sec };
     }
     function swatches(colors, get, set, name) {
       const row = mk('div', 'bste-row');
@@ -712,8 +955,47 @@
       sync();
       return row;
     }
+    const choiceSyncs = [];
+    const syncAll = () => choiceSyncs.forEach(f => f());
     const svg = (vb, inner) => '<svg xmlns="' + NS + '" viewBox="' + vb + '">' + inner + '</svg>';
     const NONE = '<span>' + esc(tr('stamp_none', 'なし')) + '</span>';
+
+    // 写真(LINEのスタンプメーカーのように、写真を切り抜いてスタンプにする)
+    const phRow = mk('div', 'bste-row');
+    const phSec = section(tr('stamp_photo', '写真'), phRow);
+    const fileIn = document.createElement('input'); fileIn.type = 'file'; fileIn.accept = 'image/*'; fileIn.style.display = 'none';
+    root.appendChild(fileIn);
+    fileIn.addEventListener('change', () => {
+      const f = fileIn.files && fileIn.files[0];
+      fileIn.value = '';
+      if (!f) return;
+      openPhotoCrop(f, ph => {
+        const first = !s.photo;
+        s.photo = ph;
+        // 写真の上に顔の部品はたいてい要らないので、最初に写真を入れた時は外しておく(後から足せる)
+        if (first) { s.eyes = ''; s.mouth = ''; syncAll(); }
+        trimStrokes();
+        paint(); updatePhotoUi();
+      }, msg => setHint(msg, true));
+    });
+    const pickPhoto = () => { try { fileIn.click(); } catch (e) {} };
+    function trimStrokes() {
+      // 写真を入れると描ける量が減る。はみ出した分は後ろから落とす
+      let total = 0;
+      s.strokes = s.strokes.slice(0, maxStrokes()).filter(st => { const n = st.p.length / 2; if (total + n > maxPoints()) return false; total += n; return true; });
+    }
+    function updatePhotoUi() {
+      phRow.textContent = '';
+      if (!s.photo) {
+        const b = btn('bste-tb', null, pickPhoto); b.innerHTML = CAMERA + '<span>' + esc(tr('stamp_photo_pick', '写真を選んで切り抜く')) + '</span>';
+        b.classList.add('bste-ic'); phRow.appendChild(b);
+      } else {
+        phRow.appendChild(btn('bste-tb', tr('stamp_photo_change', '写真を変える'), pickPhoto));
+        phRow.appendChild(btn('bste-tb', tr('stamp_photo_remove', '写真を外す'), () => { s.photo = null; paint(); updatePhotoUi(); }));
+      }
+      // 写真がある時は「形」「色」は使わない(写真が体になる)
+      shapeSec.style.display = colorSec.style.display = s.photo ? 'none' : '';
+    }
 
     // 文字
     const textWrap = mk('div');
@@ -731,7 +1013,8 @@
 
     // 形・色
     const shapeC = choice(tr('stamp_shape', '形'), SHAPE_KEYS.map(k => [k, '', tr('stamp_shape_' + k, SHAPE_NAMES[k])]), () => s.shape, v => { s.shape = v; });
-    section(tr('stamp_body_color', '色'), swatches(BODY_COLORS, () => s.body, v => { s.body = v; }, tr('stamp_body_color', '色')));
+    const shapeSec = shapeC.sec;
+    const colorSec = section(tr('stamp_body_color', '色'), swatches(BODY_COLORS, () => s.body, v => { s.body = v; }, tr('stamp_body_color', '色')));
     // 目・口・飾り
     choice(tr('stamp_eyes', '目'), [['', NONE, tr('stamp_none', 'なし')]].concat(EYE_KEYS.map(k => [k, svg('28 30 64 34', eyes[k]()), k])), () => s.eyes, v => { s.eyes = v; });
     choice(tr('stamp_mouth', '口'), [['', NONE, tr('stamp_none', 'なし')]].concat(MOUTH_KEYS.map(k => [k, svg('38 54 44 30', mouths[k]()), k])), () => s.mouth, v => { s.mouth = v; });
@@ -781,7 +1064,7 @@
       let t = cleanText(s.text);
       try { if (t && window.BCProfanity && window.BCProfanity.containsBannedWord(t)) t = cleanText(window.BCProfanity.censor(t)); } catch (e) {}
       s.text = t;
-      if (s.shape === 'none' && !s.eyes && !s.mouth && !s.extras.length && !s.text && !s.strokes.length) {
+      if (!s.photo && s.shape === 'none' && !s.eyes && !s.mouth && !s.extras.length && !s.text && !s.strokes.length) {
         setHint(tr('stamp_empty', '何もありません。形を選ぶか、描いてください'), true);
         return;
       }
@@ -793,6 +1076,7 @@
       if (send && o.onSend) { try { o.onSend(id); } catch (e) { console.error(e); } }
     }
 
+    updatePhotoUi();
     sh.appendChild(top); sh.appendChild(pvw); sh.appendChild(hint); sh.appendChild(pen); sh.appendChild(sc); sh.appendChild(ft);
     root.appendChild(bd); root.appendChild(sh);
     document.body.appendChild(root);
@@ -808,11 +1092,311 @@
       setTimeout(() => root.remove(), 260);
       try { if (prevFocus && prevFocus.focus) prevFocus.focus({ preventScroll: true }); } catch (e) {}
     }
-    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
+    function onKey(e) { if (cropOpen) return; if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
     document.addEventListener('keydown', onKey, true);
     bd.addEventListener('click', () => close());
     requestAnimationFrame(() => requestAnimationFrame(() => root.classList.add('on')));
+    // 「写真で作る」から来た時は、すぐ写真を選ぶ(押した操作の流れのまま開く)
+    if (o.photo && !editingId) pickPhoto();
     return { close };
+  }
+
+  // ---- 写真を切り抜く画面 ----
+  // 指で動かす・2本指(またはつまみ/ホイール)で大きさを変え、ふちの形を選ぶ。
+  // 「なぞって切り抜く」は指で輪郭をなぞると、その中だけが残る(LINEのスタンプメーカーと同じ考え方)。
+  // 出来上がりは小さなJPEG(外側は白で塗る=小さくなる)と、切り抜きの輪郭の点。撮影情報は描き直すので残らない
+  function cropCss() {
+    if (document.getElementById('bro-stamp-crop-css')) return;
+    const s = document.createElement('style');
+    s.id = 'bro-stamp-crop-css';
+    s.textContent =
+      '.bstc{--acc:#3b9bff;position:fixed;inset:0;z-index:20680;background:#0b0f17;color:#e2e8f0;display:flex;flex-direction:column;font-family:inherit;-webkit-tap-highlight-color:transparent;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}' +
+      '.bstc-top{display:flex;align-items:center;gap:8px;padding:10px 12px;flex:none}' +
+      '.bstc-tt{flex:1;text-align:center;font-size:16px;font-weight:700}' +
+      '.bstc-x{min-width:72px;min-height:38px;border:0;background:none;color:var(--acc);font:inherit;font-size:15px;cursor:pointer}' +
+      '.bstc-x.r{font-weight:700;text-align:right}' +
+      '.bstc-mid{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:8px}' +
+      '.bstc-vp{position:relative;width:min(340px,86vw,52vh);aspect-ratio:1;touch-action:none;border-radius:6px;overflow:hidden;background:#222;cursor:grab}' +
+      '.bstc-vp.trace{cursor:crosshair}' +
+      '.bstc-vp canvas,.bstc-vp svg{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}' +
+      '.bstc-hint{text-align:center;font-size:13px;color:#94a3b8;min-height:18px;padding:0 16px 6px;flex:none}' +
+      '.bstc-hint.warn{color:#ff6b6f;font-weight:700}' +
+      '.bstc-zoom{display:flex;align-items:center;gap:10px;padding:0 24px 8px;flex:none}' +
+      '.bstc-zoom input{flex:1;accent-color:var(--acc)}' +
+      '.bstc-row{display:flex;justify-content:center;flex-wrap:wrap;gap:6px;padding:0 12px 10px;flex:none}' +
+      '.bstc-b{min-height:38px;border:0;border-radius:10px;background:#1e293b;color:#e2e8f0;font:inherit;font-size:14px;font-weight:700;padding:0 12px;cursor:pointer}' +
+      '.bstc-b[aria-pressed="true"]{background:var(--acc);color:#fff}' +
+      '.bstc-b:disabled{opacity:.4}';
+    document.head.appendChild(s);
+  }
+
+  async function loadImage(file) {
+    try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) {}
+    try { return await createImageBitmap(file); } catch (e) {}
+    return new Promise((res, rej) => {
+      const u = URL.createObjectURL(file);
+      const im = new Image();
+      im.onload = () => { res(im); setTimeout(() => URL.revokeObjectURL(u), 1000); };
+      im.onerror = () => { URL.revokeObjectURL(u); rej(new Error('image')); };
+      im.src = u;
+    });
+  }
+
+  // 1辺 out px のJPEGにして、IMG_MAX バイトに収まるまで画質・大きさを下げる
+  function encodeJpeg(drawTo) {
+    for (const out of [200, 176, 152, 128, 104]) {
+      const cv = document.createElement('canvas'); cv.width = cv.height = out;
+      const ctx = cv.getContext('2d');
+      drawTo(ctx, out);
+      for (const q of [0.86, 0.76, 0.66, 0.56, 0.46, 0.38, 0.3]) {
+        let url;
+        try { url = cv.toDataURL('image/jpeg', q); } catch (e) { return null; }
+        const i = url.indexOf(',');
+        if (url.slice(0, i).indexOf('image/jpeg') < 0) return null;
+        const bin = atob(url.slice(i + 1));
+        if (bin.length <= IMG_MAX) {
+          const a = new Array(bin.length);
+          for (let k = 0; k < bin.length; k++) a[k] = bin.charCodeAt(k);
+          return a;
+        }
+      }
+    }
+    return null;
+  }
+
+  function openPhotoCrop(file, done, onErr) {
+    cropCss();
+    const err = m => { try { if (onErr) onErr(m); } catch (e) {} };
+    if (!file || !/^image\//.test(file.type || 'image/')) { err(tr('stamp_photo_bad', 'この写真は読み込めませんでした')); return; }
+    editorOpen++; cropOpen++;
+    const root = document.createElement('div'); root.className = 'bstc';
+    root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
+    const ttl = tr('stamp_crop_title', '写真を切り抜く');
+    root.setAttribute('aria-label', ttl);
+    const mk = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+    const btn = (cls, txt, fn) => { const b = mk('button', cls, txt); b.type = 'button'; b.addEventListener('click', fn); return b; };
+
+    const top = mk('div', 'bstc-top');
+    top.appendChild(btn('bstc-x', tr('cancel', 'キャンセル'), () => close()));
+    top.appendChild(mk('div', 'bstc-tt', ttl));
+    const okB = btn('bstc-x r', tr('stamp_crop_done', '決定'), () => finish());
+    top.appendChild(okB);
+    const mid = mk('div', 'bstc-mid');
+    const vp = mk('div', 'bstc-vp');
+    const cv = document.createElement('canvas');
+    const ov = document.createElementNS(NS, 'svg');
+    vp.appendChild(cv); vp.appendChild(ov); mid.appendChild(vp);
+    const hint = mk('div', 'bstc-hint', tr('stamp_crop_loading', '読み込み中…'));
+    const setHint = (t, warn) => { hint.textContent = t; hint.classList.toggle('warn', !!warn); };
+    const zoomRow = mk('div', 'bstc-zoom');
+    const zr = document.createElement('input'); zr.type = 'range'; zr.min = '0'; zr.max = '1000'; zr.value = '0';
+    zr.setAttribute('aria-label', tr('stamp_crop_zoom', '大きさ'));
+    zoomRow.appendChild(mk('span', null, '−')); zoomRow.appendChild(zr); zoomRow.appendChild(mk('span', null, '+'));
+    const frameRow = mk('div', 'bstc-row');
+    const modeRow = mk('div', 'bstc-row');
+    root.appendChild(top); root.appendChild(mid); root.appendChild(hint); root.appendChild(zoomRow); root.appendChild(frameRow); root.appendChild(modeRow);
+    document.body.appendChild(root);
+
+    let img = null, iw = 0, ih = 0, V = 300, dpr = 1;
+    let scale = 1, ox = 0, oy = 0, minS = 0.1, maxS = 10;
+    let frame = 'round', mode = 'move';
+    let lasso = [];        // なぞった輪郭(ビューポートのpx)
+    let tracing = false;
+
+    const FR = [['square', tr('stamp_fr_square', 'しかく')], ['round', tr('stamp_fr_round', 'かどまる')], ['circle', tr('stamp_fr_circle', 'まる')], ['lasso', tr('stamp_fr_lasso', 'なぞって切り抜く')]];
+    const frBtns = FR.map(([k, t]) => {
+      const b = btn('bstc-b', t, () => { frame = k; if (k === 'lasso') { mode = lasso.length >= 6 ? 'move' : 'trace'; } else mode = 'move'; sync(); draw(); });
+      b._k = k; frameRow.appendChild(b); return b;
+    });
+    const moveB = btn('bstc-b', tr('stamp_crop_move', '動かす'), () => { mode = 'move'; sync(); });
+    const traceB = btn('bstc-b', tr('stamp_crop_trace', 'なぞる'), () => { mode = 'trace'; sync(); });
+    const redoB = btn('bstc-b', tr('stamp_crop_redo', 'なぞり直す'), () => { lasso = []; mode = 'trace'; sync(); draw(); });
+    modeRow.appendChild(moveB); modeRow.appendChild(traceB); modeRow.appendChild(redoB);
+    function sync() {
+      frBtns.forEach(b => b.setAttribute('aria-pressed', String(b._k === frame)));
+      modeRow.style.display = frame === 'lasso' ? '' : 'none';
+      moveB.setAttribute('aria-pressed', String(mode === 'move'));
+      traceB.setAttribute('aria-pressed', String(mode === 'trace'));
+      redoB.disabled = !lasso.length;
+      vp.classList.toggle('trace', frame === 'lasso' && mode === 'trace');
+      if (!img) return;
+      if (frame === 'lasso' && mode === 'trace') setHint(lasso.length >= 6 ? tr('stamp_crop_traced', '切り抜けました。「決定」で使います') : tr('stamp_crop_trace_hint', '残したい所のまわりを指でぐるっとなぞってください'));
+      else setHint(tr('stamp_crop_move_hint', '指で動かす・2本指で大きさを変える'));
+    }
+
+    const sToZ = v => Math.round(Math.log(v / minS) / Math.log(maxS / minS) * 1000);
+    const zToS = z => minS * Math.pow(maxS / minS, z / 1000);
+    function clampPos() {
+      // 写真が枠の外に出すぎないように(少なくとも1/4は枠の中)
+      const w = iw * scale, h = ih * scale;
+      ox = Math.min(V * 0.75, Math.max(V * 0.25 - w, ox));
+      oy = Math.min(V * 0.75, Math.max(V * 0.25 - h, oy));
+    }
+    function zoomAt(ns, cx, cy) {
+      ns = Math.max(minS, Math.min(maxS, ns));
+      ox = cx - (cx - ox) * (ns / scale); oy = cy - (cy - oy) * (ns / scale);
+      scale = ns; clampPos(); zr.value = String(sToZ(scale)); draw();
+    }
+    const lassoD = () => {
+      if (lasso.length < 4) return '';
+      let d = 'M' + lasso[0].toFixed(1) + ' ' + lasso[1].toFixed(1);
+      for (let i = 2; i < lasso.length; i += 2) d += 'L' + lasso[i].toFixed(1) + ' ' + lasso[i + 1].toFixed(1);
+      return d;
+    };
+    function frameD() { return framePathD(frame, 0, 0, V, lasso, 1); }
+    function draw() {
+      const ctx = cv.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, V, V);
+      if (img) ctx.drawImage(img, ox, oy, iw * scale, ih * scale);
+      // 枠の外を暗く、枠の線を点線で
+      ov.setAttribute('viewBox', '0 0 ' + V + ' ' + V);
+      let h = '';
+      const showFrame = frame !== 'lasso' || (lasso.length >= 6 && !tracing);
+      if (showFrame) {
+        const d = frameD();
+        h += '<path d="M0 0H' + V + 'V' + V + 'H0Z' + d + '" fill="rgba(0,0,0,.55)" fill-rule="evenodd"/>';
+        h += '<path d="' + d + '" fill="none" stroke="#fff" stroke-width="2" stroke-dasharray="6 5"/>';
+      } else if (lasso.length >= 4) {
+        h += '<path d="' + lassoD() + '" fill="rgba(59,155,255,.18)" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>';
+        h += '<path d="' + lassoD() + '" fill="none" stroke="#3b9bff" stroke-width="1.5" stroke-dasharray="5 4"/>';
+      }
+      ov.innerHTML = h;
+    }
+    function layout() {
+      V = vp.clientWidth || 300;
+      dpr = Math.min(3, window.devicePixelRatio || 1);
+      cv.width = Math.round(V * dpr); cv.height = Math.round(V * dpr);
+    }
+
+    // 指の操作
+    const ptrs = new Map();
+    let pinch = null;
+    const P = e => { const r = vp.getBoundingClientRect(); return [(e.clientX - r.left) * V / r.width, (e.clientY - r.top) * V / r.height]; };
+    vp.addEventListener('pointerdown', e => {
+      if (!img || e.button > 0) return;
+      e.preventDefault();
+      try { vp.setPointerCapture(e.pointerId); } catch (er) {}
+      const p = P(e);
+      ptrs.set(e.pointerId, p);
+      if (ptrs.size === 2) {
+        // 2本指: なぞっている途中なら止めて、大きさ変えに切り替える
+        tracing = false;
+        const [a, b] = [...ptrs.values()];
+        pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, s: scale, cx: (a[0] + b[0]) / 2, cy: (a[1] + b[1]) / 2 };
+      } else if (ptrs.size === 1 && frame === 'lasso' && mode === 'trace') {
+        tracing = true; lasso = [p[0], p[1]]; draw();
+      }
+    });
+    vp.addEventListener('pointermove', e => {
+      if (!ptrs.has(e.pointerId)) return;
+      const prev = ptrs.get(e.pointerId), p = P(e);
+      ptrs.set(e.pointerId, p);
+      if (ptrs.size >= 2 && pinch) {
+        const [a, b] = [...ptrs.values()];
+        const d = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1;
+        const cx = (a[0] + b[0]) / 2, cy = (a[1] + b[1]) / 2;
+        ox += cx - pinch.cx; oy += cy - pinch.cy; pinch.cx = cx; pinch.cy = cy;
+        zoomAt(pinch.s * d / pinch.d, cx, cy);
+      } else if (tracing) {
+        const n = lasso.length;
+        if (Math.hypot(p[0] - lasso[n - 2], p[1] - lasso[n - 1]) >= 3) { lasso.push(Math.max(0, Math.min(V, p[0])), Math.max(0, Math.min(V, p[1]))); draw(); }
+      } else if (ptrs.size === 1) {
+        ox += p[0] - prev[0]; oy += p[1] - prev[1]; clampPos(); draw();
+      }
+    });
+    function up(e) {
+      ptrs.delete(e.pointerId);
+      if (ptrs.size < 2) pinch = null;
+      if (tracing && !ptrs.size) {
+        tracing = false;
+        if (lasso.length < 12) { lasso = []; setHint(tr('stamp_crop_trace_short', 'もう少し大きくぐるっとなぞってください'), true); }
+        else mode = 'move';
+        sync(); draw();
+      }
+    }
+    vp.addEventListener('pointerup', up);
+    vp.addEventListener('pointercancel', up);
+    vp.addEventListener('wheel', e => { if (!img) return; e.preventDefault(); const p = P(e); zoomAt(scale * Math.exp(-e.deltaY * 0.0015), p[0], p[1]); }, { passive: false });
+    zr.addEventListener('input', () => { if (img) zoomAt(zToS(+zr.value), V / 2, V / 2); });
+
+    function finish() {
+      if (!img) return;
+      if (frame === 'lasso' && lasso.length < 6) { mode = 'trace'; sync(); setHint(tr('stamp_crop_trace_need', '先に、残したい所のまわりをなぞってください'), true); return; }
+      // 輪郭: ビューポートpx -> スタンプの座標(0〜240)。近すぎる点を落とし、多すぎれば間引く
+      let clip = [];
+      if (frame === 'lasso') {
+        const g = v => (IMG_X + v / V * IMG_W) * 2;
+        for (let i = 0; i < lasso.length; i += 2) {
+          const x = clampPt(g(lasso[i])), y = clampPt(g(lasso[i + 1]));
+          const n = clip.length;
+          if (n && Math.hypot(x - clip[n - 2], y - clip[n - 1]) < 3) continue;
+          clip.push(x, y);
+        }
+        const np = clip.length / 2;
+        if (np > CLIP_MAX) { const k = np / CLIP_MAX; const c2 = []; for (let j = 0; j < CLIP_MAX; j++) { const i = Math.floor(j * k); c2.push(clip[i * 2], clip[i * 2 + 1]); } clip = c2; }
+        if (clip.length < 6) { lasso = []; mode = 'trace'; sync(); draw(); setHint(tr('stamp_crop_trace_short', 'もう少し大きくぐるっとなぞってください'), true); return; }
+      }
+      const bytes = encodeJpeg((ctx, out) => {
+        const k = out / V;
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, out, out);
+        ctx.save();
+        try {
+          // 枠の外は白で塗っておく(JPEGが小さくなる。表示の時はどうせ枠で切る)
+          const d = frame === 'lasso' ? closedPath(clip.map(v => (v / 2 - IMG_X) / IMG_W * out), 1) : framePathD(frame, 0, 0, out, null, 1);
+          ctx.clip(new Path2D(d));
+        } catch (e) {}
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, ox * k, oy * k, iw * scale * k, ih * scale * k);
+        ctx.restore();
+      });
+      if (!bytes || !isJpeg(bytes)) { setHint(tr('stamp_photo_bad', 'この写真は読み込めませんでした'), true); return; }
+      close();
+      try { done({ img: bytes, frame, clip: frame === 'lasso' ? clip : [] }); } catch (e) { console.error(e); }
+    }
+
+    let closed = false;
+    function close() {
+      if (closed) return; closed = true;
+      editorOpen = Math.max(0, editorOpen - 1); cropOpen = Math.max(0, cropOpen - 1);
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('resize', onResize);
+      root.remove();
+      try { if (img && img.close) img.close(); } catch (e) {}
+    }
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }
+    function onResize() {
+      const oldV = V; layout();
+      if (oldV && V !== oldV) { const k = V / oldV; ox *= k; oy *= k; scale *= k; minS *= k; maxS *= k; lasso = lasso.map(v => v * k); }
+      draw();
+    }
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', onResize);
+    layout(); sync(); draw();
+
+    loadImage(file).then(im => {
+      if (closed) { try { if (im.close) im.close(); } catch (e) {} return; }
+      // 大きすぎる写真はこの画面で扱いやすい大きさに縮める(1600px)
+      let w = im.width || im.naturalWidth, h = im.height || im.naturalHeight;
+      if (!w || !h) throw new Error('size');
+      const lim = 1600;
+      if (Math.max(w, h) > lim) {
+        const k = lim / Math.max(w, h);
+        const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        try { if (im.close) im.close(); } catch (e) {}
+        im = c; w = c.width; h = c.height;
+      }
+      img = im; iw = w; ih = h;
+      const cover = Math.max(V / iw, V / ih);
+      minS = Math.min(V / iw, V / ih) * 0.5; maxS = cover * 8;
+      scale = cover; ox = (V - iw * scale) / 2; oy = (V - ih * scale) / 2;
+      zr.value = String(sToZ(scale));
+      sync(); draw();
+    }).catch(() => {
+      close();
+      err(tr('stamp_photo_bad', 'この写真は読み込めませんでした'));
+    });
   }
 
   // ---- お知らせ(この端末で1回だけ)。全画面ではなく、中央のカードで出す ----
@@ -825,11 +1409,9 @@
     { shape: 'heart', eyes: 'wink', mouth: 'tongue', extras: ['hearts'], body: '#ffc2d4', ink: INK, pos: 0, text: '好き', strokes: [] },
     { shape: 'bubble', eyes: '', mouth: '', extras: [], body: '#9bd8ff', ink: '#1e3a8a', pos: 1, text: '自由!', strokes: [{ c: '#ffffff', w: 4, p: [40, 150, 80, 170, 120, 150, 160, 170, 200, 150] }] },
   ];
-  function announceOnce() {
-    try { if (localStorage.getItem(SEEN_KEY)) return; } catch (e) {}
-    if (document.getElementById('bro-stamp-ann')) return;
-    css();
-    if (!document.getElementById('bro-stamp-ann-css')) {
+  function annCss() {
+    if (document.getElementById('bro-stamp-ann-css')) return;
+    {
       const st = document.createElement('style');
       st.id = 'bro-stamp-ann-css';
       st.textContent =
@@ -842,10 +1424,18 @@
         '.bsta-t{font-size:22px;font-weight:800;line-height:1.3;word-break:break-all}' +
         '.bsta-s{text-wrap:balance;margin-top:6px;font-size:16px;font-weight:700;line-height:1.5;word-break:break-all}' +
         '.bsta-b{display:block;width:100%;min-height:46px;margin-top:16px;border:0;border-radius:12px;background:#007aff;color:#fff;font:inherit;font-size:16px;font-weight:700;cursor:pointer}' +
+        '.bsta-b+.bsta-b{margin-top:8px}' +
+        '.bsta-b2{background:rgba(127,127,127,.16);color:inherit}' +
         'html.reduce-motion .bsta .bsta-c,html.reduce-motion .bsta .bsta-bd{transition:none!important}' +
         '@media (prefers-reduced-motion:reduce){.bsta .bsta-c,.bsta .bsta-bd{transition:none!important}}';
       document.head.appendChild(st);
     }
+  }
+  function announceOnce() {
+    try { if (localStorage.getItem(SEEN_KEY)) return; } catch (e) {}
+    if (document.getElementById('bro-stamp-ann')) return;
+    css();
+    annCss();
     const root = document.createElement('div'); root.className = 'bsta'; root.id = 'bro-stamp-ann';
     root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
     const bd = document.createElement('div'); bd.className = 'bsta-bd';
@@ -855,7 +1445,7 @@
     const t = document.createElement('div'); t.className = 'bsta-t'; t.textContent = 'アップデート!!!!!!!';
     const sub = document.createElement('div'); sub.className = 'bsta-s'; sub.textContent = 'スタンプが自由に作れるようになりましたぁぁぁぁぁ';
     const hint = document.createElement('div'); hint.style.cssText = 'margin-top:6px;font-size:13px;opacity:.7;line-height:1.5';
-    hint.textContent = 'スタンプ → マイスタンプ → 作る';
+    hint.textContent = '写真を切り抜いて作るのもOK(スタンプ → マイスタンプ)';
     const b = document.createElement('button'); b.type = 'button'; b.className = 'bsta-b'; b.textContent = 'OK';
     c.appendChild(row); c.appendChild(t); c.appendChild(sub); c.appendChild(hint); c.appendChild(b);
     root.setAttribute('aria-label', t.textContent + sub.textContent);
@@ -876,7 +1466,7 @@
 
   window.BroStamps = {
     announceOnce, list: () => DEFS.map(d => d[0]), encode, parse, label, previewText, el, svgMarkup, openPicker,
-    openEditor, isCustom, myList, saveMine, removeMine,
+    openEditor, openInfo, isCustom, myList, recentList, saveMine, removeMine,
     // テスト・他の画面から中身を組み立てる用
     _encodeSpec: encodeSpec, _decodeSpec: decodeSpec,
   };

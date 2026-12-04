@@ -2583,7 +2583,7 @@ function renderMessageImpl(msg) {
   } else if (displayText && window.BroStamps && BroStamps.parse(displayText)) {
     // スタンプ: 吹き出しの背景なしで絵だけ置く(本文は [[stamp:ID]] のテキスト。暗号化もそのまま通る)
     bubble.classList.add('stamp-bub');
-    bubble.appendChild(BroStamps.el(BroStamps.parse(displayText), 128));
+    bubble.appendChild(BroStamps.el(BroStamps.parse(displayText), 128, { tap: true }));
   } else if (displayText) {
     const sp = document.createElement('span'); sp.className = 'msg-text'; setLinkedText(sp, displayText);
     bubble.appendChild(sp);
