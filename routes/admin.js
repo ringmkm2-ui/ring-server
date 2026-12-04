@@ -463,4 +463,50 @@ router.post('/reports/:id/status', asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// ---- 全員へのお知らせ ----
+// 作った時点では送らない。sendAt(ISO)が来たら utils/announcements.js の定期処理が1回だけ送る。
+// sendAt が無い・過去ならすぐ送る。dryRun: true なら保存せず、整えた結果だけ返す(文面の確認用)
+const announcements = require('../utils/announcements');
+function annTarget(a) { return { type: 'announcement', id: a.id, label: a.title }; }
+
+router.post('/announcements', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const v = announcements.validateInput(body);
+  if (v.error) return res.status(400).json({ error: v.error });
+  if (body.dryRun === true) {
+    return res.json({ dryRun: true, announcement: { ...v.value, sendAt: announcements.iso(v.value.sendAt) } });
+  }
+  const a = await announcements.create(v.value);
+  await audit(req, 'announcement.create', annTarget(a), `送信予定 ${announcements.iso(a.send_at)}`);
+  announcements.kick();
+  res.json({ ok: true, announcement: announcements.toAdmin(a) });
+}));
+
+router.get('/announcements', asyncHandler(async (req, res) => {
+  const rows = await announcements.list(intParam(req.query.limit, 1, 200, 50));
+  res.json({ announcements: rows.map(announcements.toAdmin) });
+}));
+
+router.post('/announcements/:id/cancel', asyncHandler(async (req, res) => {
+  const id = String(req.params.id).slice(0, 100);
+  const r = await announcements.cancel(id);
+  if (r === 'not_found') return res.status(404).json({ error: 'お知らせが見つかりません' });
+  if (r === 'sent') return res.status(409).json({ error: '送信済みなので取り消せません' });
+  const a = await db.get('SELECT * FROM announcements WHERE id = ?', [id]);
+  await audit(req, 'announcement.cancel', annTarget(a), '送信を取り消し');
+  res.json({ ok: true, announcement: announcements.toAdmin(a) });
+}));
+
+// 予約していたお知らせを今すぐ送る
+router.post('/announcements/:id/send', asyncHandler(async (req, res) => {
+  const id = String(req.params.id).slice(0, 100);
+  const r = await announcements.sendNow(id);
+  if (r === 'not_found') return res.status(404).json({ error: 'お知らせが見つかりません' });
+  if (r === 'sent') return res.status(409).json({ error: '送信済みです' });
+  if (r === 'cancelled') return res.status(409).json({ error: '取り消し済みです' });
+  const a = await db.get('SELECT * FROM announcements WHERE id = ?', [id]);
+  await audit(req, 'announcement.send', annTarget(a), '今すぐ送信');
+  res.json({ ok: true, announcement: announcements.toAdmin(a) });
+}));
+
 module.exports = router;

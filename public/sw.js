@@ -140,6 +140,7 @@ const urlsToCache = [
   '/js/liquidGlass.js',
   '/js/lgControls.js',
   '/js/pushSubscribe.js',
+  '/js/announce.js',
   '/css/globalTheme.css',
   '/css/liquidGlass.css',
 ];
@@ -286,6 +287,17 @@ self.addEventListener('push', event => {
       }));
     }
 
+    // 運営から全員へのお知らせ(アップデートのお知らせ等)。中身はトーク一覧のポップアップで見せる
+    if (data.type === 'announcement') {
+      event.waitUntil(self.registration.showNotification(data.title || 'Bro Chat からのお知らせ', {
+        body: data.body || '',
+        icon: '/images/icons/icon-192.png',
+        badge: '/images/icons/icon-192.png',
+        tag: `announce-${data.id || ''}`,
+        data: { type: 'announcement', id: data.id || '' },
+      }));
+    }
+
     // グループチャットの新着メッセージ
     if (data.type === 'new_group_message') {
       const { groupId, groupName, senderName, senderPic, preview } = data;
@@ -333,6 +345,20 @@ self.addEventListener('notificationclick', event => {
           return clients.openWindow(targetUrl);
         })
     );
+    return;
+  }
+
+  // お知らせ → トーク一覧を開く(開いていればそこでポップアップを出させる)。通話中の画面などは動かさない
+  if (notifData.type === 'announcement') {
+    event.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+      for (const client of list) {
+        if (client.url.includes('/talklist.html')) {
+          client.postMessage({ type: 'SHOW_ANNOUNCEMENT', id: notifData.id || '' });
+          return client.focus();
+        }
+      }
+      return clients.openWindow('/talklist.html');
+    }));
     return;
   }
 

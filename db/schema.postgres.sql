@@ -257,6 +257,21 @@ CREATE TABLE IF NOT EXISTS admin_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_admin_audit_at ON admin_audit(at DESC);
 
+-- 全員へのお知らせ(リリースのお知らせ等)。管理APIからだけ作る。時刻はミリ秒(send_at が来たら送る)
+CREATE TABLE IF NOT EXISTS announcements (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  push_title TEXT NOT NULL,
+  push_body TEXT NOT NULL,
+  version TEXT,
+  send_at BIGINT NOT NULL,
+  sent_at BIGINT,
+  cancelled BOOLEAN DEFAULT false,
+  recipients INTEGER,
+  created_at BIGINT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_offline_queue_recipient ON offline_queue(recipient_id);
 CREATE INDEX IF NOT EXISTS idx_media_expires ON media_files(expires_at);
 CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
