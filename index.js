@@ -316,6 +316,7 @@ async function main() {
   app.use('/api/moderation', require('./routes/moderation'));
   app.use('/api/staff', require('./routes/staff'));
   app.use('/api/live', require('./routes/live'));
+  app.use('/api/announcements', require('./routes/announcements'));
   // Googleドライブ(公式アカウント)をトークの画像・動画の置き場所に使う
   const driveRoutes = require('./routes/drive');
   app.use('/api/drive', driveRoutes.router);
@@ -356,6 +357,8 @@ async function main() {
   startKeepAlive();
   // 消えるメッセージ: 期限切れの行を定期的に消す(重ならない・落ちない作りは utils/disappearing.js)
   require('./utils/disappearing').startSweeper();
+  // 全員へのお知らせ: 管理APIで作った分を、予定時刻が来たら1回だけ送る(ANNOUNCE_SCHEDULER=off で止める)
+  require('./utils/announcements').startScheduler();
 
   // 既存ユーザーのBase64アイコンを、画像のURLに置き換える(裏で1回ずつ。失敗した分は次回起動時に再挑戦)
   setTimeout(async () => {

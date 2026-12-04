@@ -6,7 +6,7 @@
 // 新しいコードをデプロイしても誰にも届かない(いわゆる「アプリを開いても
 // 更新されない」問題の典型的な原因)。
 // CACHE_VERSIONはbump-version.js実行時に自動で書き換えられる。
-const CACHE_VERSION = 'v2.2.5';
+const CACHE_VERSION = 'v2.3.0';
 const CACHE_NAME = `bro-chat-${CACHE_VERSION}`;
 
 // 通知の本文をこの端末の中でだけ復号するため(サーバーは本文を読めないまま)
@@ -140,6 +140,7 @@ const urlsToCache = [
   '/js/liquidGlass.js',
   '/js/lgControls.js',
   '/js/pushSubscribe.js',
+  '/js/announce.js',
   '/css/globalTheme.css',
   '/css/liquidGlass.css',
 ];
@@ -259,7 +260,9 @@ self.addEventListener('push', event => {
       const { senderId, senderName, senderPic, preview, cipher, senderPub } = data;
       const title = senderName || 'メッセージ';
       event.waitUntil((async () => {
-      const text = (await swDecrypt(cipher, senderPub, senderId)) || preview || 'メッセージ';
+      let text = (await swDecrypt(cipher, senderPub, senderId)) || preview || 'メッセージ';
+      // スタンプ(本文が [[stamp:ID]] だけ。自作スタンプはIDが長い符号)は中身の文字列を出さない
+      if (/^\s*\[\[stamp:[^\]\s]+(\]\]\s*$|…$)/.test(text)) text = 'スタンプ';
       const options = {
         body: text,
         icon: notifIcon(senderPic),
@@ -281,6 +284,17 @@ self.addEventListener('push', event => {
         tag: 'admin-report',
         renotify: true,
         data: { type: 'admin_report' },
+      }));
+    }
+
+    // 運営から全員へのお知らせ(アップデートのお知らせ等)。中身はトーク一覧のポップアップで見せる
+    if (data.type === 'announcement') {
+      event.waitUntil(self.registration.showNotification(data.title || 'Bro Chat からのお知らせ', {
+        body: data.body || '',
+        icon: '/images/icons/icon-192.png',
+        badge: '/images/icons/icon-192.png',
+        tag: `announce-${data.id || ''}`,
+        data: { type: 'announcement', id: data.id || '' },
       }));
     }
 
@@ -331,6 +345,20 @@ self.addEventListener('notificationclick', event => {
           return clients.openWindow(targetUrl);
         })
     );
+    return;
+  }
+
+  // お知らせ → トーク一覧を開く(開いていればそこでポップアップを出させる)。通話中の画面などは動かさない
+  if (notifData.type === 'announcement') {
+    event.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+      for (const client of list) {
+        if (client.url.includes('/talklist.html')) {
+          client.postMessage({ type: 'SHOW_ANNOUNCEMENT', id: notifData.id || '' });
+          return client.focus();
+        }
+      }
+      return clients.openWindow('/talklist.html');
+    }));
     return;
   }
 

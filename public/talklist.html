@@ -930,6 +930,7 @@ window.ensureGroupCrypto = (function () {
 <script src="/js/i18n.js"></script>
 <script src="/js/linkify.js"></script>
 <script src="/js/stamps.js"></script>
+<script defer src="/js/announce.js"></script>
 <script defer src="/js/globalBg.js"></script>
 <script defer src="/js/globalSettings.js"></script>
 <script src="/js/userSettings.js"></script>
@@ -1107,7 +1108,7 @@ window.ensureGroupCrypto = (function () {
       </section>
     </main>
   </div>
-  <div class="version-badge">Bro Chat v2.2.5</div>
+  <div class="version-badge">Bro Chat v2.3.0</div>
 </div>
 <!-- 全画面で重ねる視聴ページ/チャンネルページ。変形(transform)やぼかしを持つ親の中に置くと
      position:fixed が親の枠に閉じ込められ、下のタブバーも上に出てしまうので、bodyの直下に置く -->
@@ -3305,7 +3306,8 @@ function openPreviewCipher(cipher, fromMe, peerId, wantFull) {
   }
   if (wantFull) return text;
   if (text !== null) {
-    text = pvStamp(text.replace(/\s+/g, ' ').trim().slice(0, 120));
+    // スタンプかどうかは切る前に見る(自作スタンプは長いので、先に切ると [[stamp:… の文字が出てしまう)
+    text = pvStamp(text.replace(/\s+/g, ' ').trim()).slice(0, 120);
     if (_pvCache.size > 300) _pvCache.clear();
     _pvCache.set(cipher, text);
   }
@@ -3322,7 +3324,8 @@ function openPreviewRatchet(cipher, fromMe, peerId) {
     if (text[0] === '{') {
       try { const j = JSON.parse(text); if (j && typeof j.text === 'string') text = j.text || (j.mediaType ? t2('preview_image', '画像が送信されました') : ''); } catch (e) {}
     }
-    text = pvStamp(text.replace(/\s+/g, ' ').trim().slice(0, 120));
+    // スタンプかどうかは切る前に見る(自作スタンプは長いので、先に切ると [[stamp:… の文字が出てしまう)
+    text = pvStamp(text.replace(/\s+/g, ' ').trim()).slice(0, 120);
     if (_pvCache.size > 300) _pvCache.clear();
     _pvCache.set(cipher, text);
     document.querySelectorAll('.tmsg[data-pv-cipher]').forEach(el => { if (el.__pvCipher === cipher) el.textContent = text; });
@@ -5015,7 +5018,7 @@ setInterval(() => {
 // 登録した直後(auth.html が印を付ける)は待たずに出す。鍵ができるのを待つ処理は init の中にある
 window.addEventListener('load', () => setTimeout(() => { if (window.bcKeyBackup) window.bcKeyBackup.init(); }, localStorage.getItem('bc_new_account') === '1' ? 800 : 2500));
 // スタンプ機能のお知らせ(この端末で1回だけ)。ログイン済みの時だけ、鍵の確認などが落ち着いてから出す
-window.addEventListener('load', () => setTimeout(() => { try { if (localStorage.getItem('ring_token') && window.BroStamps) BroStamps.announceOnce(); } catch (e) {} }, 4500));
+// アップデートのポップアップは、文を確認してから管理APIで送るお知らせ(js/announce.js)で出す
 
 // ログアウトの時、この端末に暗号鍵を残すか。以前は必ず残していて、共用の端末だと次に使う人が
 // 前の人の秘密鍵と、自分が送った文の控え(own_plaintext_)を読めた。

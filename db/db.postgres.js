@@ -604,6 +604,27 @@ async function initDB() {
     console.log('[db] admin_audit migration skip:', e.message);
   }
 
+  // 全員へのお知らせ(リリースのお知らせ等)。管理APIから作り、send_at が来たら utils/announcements.js が送る
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS announcements (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        push_title TEXT NOT NULL,
+        push_body TEXT NOT NULL,
+        version TEXT,
+        send_at BIGINT NOT NULL,
+        sent_at BIGINT,
+        cancelled BOOLEAN DEFAULT false,
+        recipients INTEGER,
+        created_at BIGINT NOT NULL
+      )
+    `);
+  } catch (e) {
+    console.log('[db] announcements migration skip:', e.message);
+  }
+
   console.log('[db] PostgreSQL に接続・スキーマ初期化しました');
 }
 

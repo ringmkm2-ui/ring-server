@@ -490,6 +490,21 @@ async function initDB() {
       ip TEXT
     );
 
+    -- 全員へのお知らせ(db.postgres.js と同じ。時刻はミリ秒)
+    CREATE TABLE IF NOT EXISTS announcements (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      push_title TEXT NOT NULL,
+      push_body TEXT NOT NULL,
+      version TEXT,
+      send_at INTEGER NOT NULL,
+      sent_at INTEGER,
+      cancelled INTEGER DEFAULT 0,
+      recipients INTEGER,
+      created_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS fcm_tokens (
       user_id TEXT NOT NULL,
       token TEXT NOT NULL,

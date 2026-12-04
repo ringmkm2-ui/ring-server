@@ -202,6 +202,36 @@ async function sendMessageNotification(recipientId, senderName, content, chatTyp
 }
 
 /**
+ * 全員へのお知らせ(utils/announcements.js から1人ずつ呼ぶ)
+ */
+// 今のAPKは type が 'message' の data しか通知に出さないので、運営からの報告通知(adminNotify.js)と同じく
+// メッセージ通知の形(送った人の欄は空 = タップでアプリが開く)で送る。kind と announce_id は新しいアプリ用の印。
+// 中身は全員に配る公開の文なので、本文を隠す設定(hideNotificationBody)は見ない。
+function buildAnnouncementData(id, title, body) {
+  return {
+    ...buildMessageData(title, '', 'system', { senderId: '', chatId: 'announce' }),
+    content: String(body || '').slice(0, 200),
+    kind: 'announcement',
+    announce_id: String(id || ''),
+  };
+}
+
+async function sendAnnouncementNotification(userId, { id, title, body }) {
+  if (!initialized) { initFirebase(); }
+  if (!initialized) return;
+
+  const tokens = await getTokenRows(userId);
+  if (tokens.length === 0) return;
+
+  const message = {
+    data: buildAnnouncementData(id, title, body),
+    // 急ぎではないので通常の優先度。3日たって届かなければ捨てる
+    android: { priority: 'normal', ttl: 3 * 24 * 3600 * 1000 },
+  };
+  await sendToTokens(tokens, message, userId);
+}
+
+/**
  * 1台分の送信内容を作る。鍵のある端末には data を暗号化した {v,n,c} だけを載せ、
  * 優先度・TTL などの android 側の指定はそのまま使う(着信の高優先度を落とさない)。
  * 鍵の無い(古いAPKの)端末には今まで通り平文の data を送る。
@@ -245,4 +275,4 @@ async function sendToTokens(tokens, messageTemplate, userId) {
 // 起動時に初期化
 initFirebase();
 
-module.exports = { buildMessageData, buildMessageForToken, initFirebase, saveToken, removeToken, getTokens, getTokenRows, sendCallNotification, sendCallCancelled, sendMessageNotification, _setSenderForTest };
+module.exports = { buildMessageData, buildAnnouncementData, sendAnnouncementNotification, buildMessageForToken, initFirebase, saveToken, removeToken, getTokens, getTokenRows, sendCallNotification, sendCallCancelled, sendMessageNotification, _setSenderForTest };
