@@ -126,11 +126,12 @@
   const MAX_STROKE_POINTS = 255;
   const MAX_WIDTH = 16;
   // 写真スタンプ(c2)。個人チャットは端末ごとに暗号化して並べるので(端末数×本文)、
-  // 本文の上限 64KB に端末が多い人でも収まるよう、写真は小さなJPEGにし、線も少なめにする
-  const IMG_MAX = 2800;          // JPEGのバイト数
-  const CLIP_MAX = 160;          // 切り抜きの輪郭の点の数
-  const PHOTO_MAX_STROKES = 30;
-  const PHOTO_MAX_POINTS = 300;
+  // 本文の上限 64KB に、端末が多い人(相手6台+自分の他の端末5台=11台)でも収まるようにする。
+  // 中身は全部で 2.8KB 以下 → 本文 約3700文字 → 1台分の暗号文 約5KB × 11台 ≒ 56KB
+  const IMG_MAX = 1900;          // JPEGのバイト数
+  const CLIP_MAX = 120;          // 切り抜きの輪郭の点の数
+  const PHOTO_MAX_STROKES = 20;
+  const PHOTO_MAX_POINTS = 200;
   const FRAMES = ['square', 'round', 'circle', 'lasso'];
   const IMG_X = 6, IMG_W = 108;  // 写真を置く場所(viewBox 120 の中。周りは白いふち)
 
@@ -295,11 +296,13 @@
       i += n * 2;
       strokes.push({ c, w, p });
     }
-    return {
+    const spec = {
       shape, eyes: ei ? EYE_KEYS[ei - 1] : '', mouth: mi ? MOUTH_KEYS[mi - 1] : '',
       extras: EXTRA_KEYS.filter((_, k) => mask & (1 << k)),
       body, ink, pos, text, strokes, photo,
     };
+    // 同じスタンプは1通りの書き方だけ(余りのビット違い等で別のIDにならない。マイスタンプの重なり判定が効くように)
+    return encodeSpec(spec) === id ? spec : null;
   }
 
   const CACHE = new Map();
@@ -313,7 +316,7 @@
   function isCustom(id) { return typeof id === 'string' && (id.slice(0, 3) === 'c1.' || id.slice(0, 3) === 'c2.') && !!specOf(id); }
   function known(id) { return typeof id === 'string' && (!!BY_ID[id] || isCustom(id)); }
 
-  const RE = /^\[\[stamp:([a-z0-9_]{1,24}|c1\.[0-9a-z]{8,3100}|c2\.[0-9A-Za-z_.~!,-]{8,7000})\]\]$/;
+  const RE = /^\[\[stamp:([a-z0-9_]{1,24}|c1\.[0-9a-z]{8,3100}|c2\.[0-9A-Za-z_.~!,-]{8,4000})\]\]$/;
   function parse(text) {
     if (typeof text !== 'string') return null;
     const m = RE.exec(text.trim());
@@ -457,10 +460,12 @@
     s.innerHTML = svgMarkup(id, px || 120);
     if (opts && opts.tap) {
       s.style.cursor = 'pointer';
-      let downAt = 0;
-      s.addEventListener('pointerdown', () => { downAt = Date.now(); });
+      // 吹き出しの長押しメニュー(400ms)・スワイプで返信と重ならないように、短く押して動かさなかった時だけ
+      let downAt = 0, dx = 0, dy = 0, moved = false;
+      s.addEventListener('pointerdown', e => { downAt = Date.now(); dx = e.clientX; dy = e.clientY; moved = false; });
+      s.addEventListener('pointermove', e => { if (downAt && Math.hypot(e.clientX - dx, e.clientY - dy) > 8) moved = true; });
       s.addEventListener('click', e => {
-        if (downAt && Date.now() - downAt > 450) return;
+        if (moved || (downAt && Date.now() - downAt > 350)) return;
         e.stopPropagation();
         openInfo(id);
       });
@@ -741,6 +746,7 @@
     close = () => {
       if (done) return; done = true;
       document.removeEventListener('keydown', onKey, true);
+      root.removeAttribute('id'); // 閉じている途中でも、すぐ次を開けるように
       root.classList.remove('on');
       setTimeout(() => root.remove(), 280);
       try { if (prevFocus && prevFocus.focus) prevFocus.focus({ preventScroll: true }); } catch (e) {}
@@ -857,7 +863,7 @@
     }
 
     // 描く
-    let raf = 0;
+    let raf = 0, livePid = null;
     function ptOf(e) {
       const r = pv.getBoundingClientRect();
       const x = Math.round((e.clientX - r.left) / r.width * 240), y = Math.round((e.clientY - r.top) / r.height * 240);
@@ -868,12 +874,15 @@
       if (e.button > 0) return;
       e.preventDefault();
       if (s.strokes.length >= maxStrokes() || totalPts() >= maxPoints()) { full(); return; }
+      // 描くのは1本の指だけ(2本目の指は無視。線が2本の指の間を行き来しないように)
+      if (live) return;
       try { pv.setPointerCapture(e.pointerId); } catch (er) {}
+      livePid = e.pointerId;
       live = { c: penColor, w: penWidth, p: ptOf(e) };
       paint();
     });
     pv.addEventListener('pointermove', e => {
-      if (!live) return;
+      if (!live || e.pointerId !== livePid) return;
       const [x, y] = ptOf(e);
       const n = live.p.length;
       const dx = x - live.p[n - 2], dy = y - live.p[n - 1];
@@ -890,11 +899,13 @@
     });
     function endStroke() {
       if (!live) return;
-      s.strokes.push(live); live = null;
+      s.strokes.push(live); live = null; livePid = null;
       paint();
     }
-    pv.addEventListener('pointerup', endStroke);
-    pv.addEventListener('pointercancel', endStroke);
+    const endIfMine = e => { if (e.pointerId === livePid) endStroke(); };
+    pv.addEventListener('pointerup', endIfMine);
+    pv.addEventListener('pointercancel', endIfMine);
+    pv.addEventListener('lostpointercapture', endIfMine);
 
     // ペン: 色・太さ・戻す・全部消す
     const pen = mk('div', 'bste-pen');
@@ -1280,8 +1291,8 @@
       const p = P(e);
       ptrs.set(e.pointerId, p);
       if (ptrs.size === 2) {
-        // 2本指: なぞっている途中なら止めて、大きさ変えに切り替える
-        tracing = false;
+        // 2本指: なぞっている途中なら、その輪郭は捨てて大きさ変えに切り替える
+        if (tracing) { tracing = false; lasso = []; draw(); }
         const [a, b] = [...ptrs.values()];
         pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, s: scale, cx: (a[0] + b[0]) / 2, cy: (a[1] + b[1]) / 2 };
       } else if (ptrs.size === 1 && frame === 'lasso' && mode === 'trace') {
@@ -1317,6 +1328,7 @@
     }
     vp.addEventListener('pointerup', up);
     vp.addEventListener('pointercancel', up);
+    vp.addEventListener('lostpointercapture', e => { if (ptrs.has(e.pointerId)) up(e); });
     vp.addEventListener('wheel', e => { if (!img) return; e.preventDefault(); const p = P(e); zoomAt(scale * Math.exp(-e.deltaY * 0.0015), p[0], p[1]); }, { passive: false });
     zr.addEventListener('input', () => { if (img) zoomAt(zToS(+zr.value), V / 2, V / 2); });
 

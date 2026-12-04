@@ -165,11 +165,11 @@ const fakeJpeg = (n, seed = 1) => { const a = [0xff, 0xd8]; let x = seed; for (l
 test('写真スタンプ: 中身がそのまま戻り、data: のJPEGとして描く', () => {
   const { S } = load();
   const clip = [20, 20, 220, 30, 200, 220, 30, 200];
-  const id = S._encodeSpec(spec({ photo: { img: fakeJpeg(2500), frame: 'lasso', clip } }));
+  const id = S._encodeSpec(spec({ photo: { img: fakeJpeg(1800), frame: 'lasso', clip } }));
   assert.match(id, /^c2\./);
   assert.ok(!/[fFpP]/.test(id.slice(3)));
   const d = S._decodeSpec(id);
-  assert.deepStrictEqual(plain(d.photo), { img: fakeJpeg(2500), frame: 'lasso', clip });
+  assert.deepStrictEqual(plain(d.photo), { img: fakeJpeg(1800), frame: 'lasso', clip });
   assert.strictEqual(S.parse(S.encode(id)), id);
   const svg = S.svgMarkup(id, 96);
   assert.match(svg, /<image href="data:image\/jpeg;base64,\/9[A-Za-z0-9+\/=]+" x="6"/);
@@ -189,7 +189,7 @@ test('写真スタンプ: JPEGでない・大きすぎる・輪郭が足りな�
   const photo = (img, fr, pts) => [img.length >> 8, img.length & 255, ...img, fr, pts.length / 2, ...pts];
   assert.ok(S._decodeSpec(enc(head.concat(photo(fakeJpeg(50), 1, [])))), '正しい最小');
   assert.strictEqual(S._decodeSpec(enc(head.concat(photo([0x89, 0x50, 0x4e, 0x47, 1, 2], 1, [])))), null, 'PNG');
-  assert.strictEqual(S._decodeSpec(enc(head.concat(photo(fakeJpeg(2801), 1, [])))), null, '大きすぎる');
+  assert.strictEqual(S._decodeSpec(enc(head.concat(photo(fakeJpeg(1901), 1, [])))), null, '大きすぎる');
   assert.strictEqual(S._decodeSpec(enc(head.concat(photo(fakeJpeg(50), 3, [1, 1, 2, 2])))), null, '輪郭が2点');
   assert.strictEqual(S._decodeSpec(enc(head.concat(photo(fakeJpeg(50), 1, [1, 1, 2, 2, 3, 3])))), null, '枠なのに点がある');
   assert.strictEqual(S._decodeSpec(enc(head.concat(photo(fakeJpeg(50), 9, [])))), null, '知らない枠');
@@ -202,13 +202,14 @@ test('写真スタンプ: 上限いっぱいでも本文は短め(端末ごと�
   const strokes = [];
   for (let k = 0; k < 60; k++) { const p = []; for (let i = 0; i < 40; i++) p.push(120, 120); strokes.push({ c: '#000000', w: 3, p }); }
   const clip = []; for (let i = 0; i < 400; i++) clip.push(i % 241, (i * 7) % 241);
-  const id = S._encodeSpec(spec({ text: 'ああああああああああああああああ', strokes, photo: { img: fakeJpeg(2800), frame: 'lasso', clip } }));
+  const id = S._encodeSpec(spec({ text: 'ああああああああああああああああ', strokes, photo: { img: fakeJpeg(1900), frame: 'lasso', clip } }));
   const d = S._decodeSpec(id);
   assert.ok(d, 'decodes');
-  assert.ok(d.strokes.length <= 30 && d.strokes.reduce((n, s) => n + s.p.length / 2, 0) <= 300);
-  assert.strictEqual(d.photo.clip.length, 320);
+  assert.ok(d.strokes.length <= 20 && d.strokes.reduce((n, s) => n + s.p.length / 2, 0) <= 200);
+  assert.strictEqual(d.photo.clip.length, 240);
   const body = S.encode(id);
-  assert.ok(body.length < 5600, String(body.length));
+  // 11台分を端末ごとに暗号化しても 64KB に収まる長さ(約3800文字まで)
+  assert.ok(body.length <= 3800, String(body.length));
   assert.strictEqual(S.parse(body), id);
 });
 
@@ -216,7 +217,7 @@ test('写真スタンプの本文も禁止語フィルタに引っかからな�
   const { S, win } = load({ profanity: true });
   const mod = require('../utils/moderation');
   for (let k = 0; k < 120; k++) {
-    const id = S._encodeSpec(spec({ text: '', strokes: [], photo: { img: fakeJpeg(200 + k * 20, k + 7), frame: 'round', clip: [] } }));
+    const id = S._encodeSpec(spec({ text: '', strokes: [], photo: { img: fakeJpeg(200 + k * 14, k + 7), frame: 'round', clip: [] } }));
     const body = S.encode(id);
     assert.ok(S.parse(body));
     assert.strictEqual(mod.containsBannedWord(body), false, body);
@@ -235,4 +236,15 @@ test('通知: スタンプの本文はそのまま出さない(sw.js の判定)'
   assert.ok(re.test(S.encode(id).slice(0, 200) + '…'));
   assert.ok(re.test('[[stamp:ok]]'));
   assert.ok(!re.test('こんにちは'));
+});
+
+test('同じスタンプの別の書き方(余りのビット違い)は受け付けない', () => {
+  const { S } = load();
+  const id = S._encodeSpec(spec({ strokes: [] }));
+  const A = '0123456789abcdeghijkmnqrstuvwxyz';
+  const last = id[id.length - 1];
+  const alt = id.slice(0, -1) + A[A.indexOf(last) ^ 1];
+  // 余りのビットだけを変えた物は同じ中身になるが、IDとしては受け付けない
+  assert.ok(S.isCustom(id));
+  assert.strictEqual(S.parse('[[stamp:' + alt + ']]'), null);
 });

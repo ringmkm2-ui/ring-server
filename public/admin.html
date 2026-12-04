@@ -1983,7 +1983,8 @@ async function sendRealMessage(content) {
       // ブロック中: 仮の吹き出しを消して、書いた文は入力欄に戻す
       removeMessageById(tempId);
       const ta = document.getElementById('msgInput');
-      if (ta && !ta.value) { ta.value = content; if (window.fitMsgInput) fitMsgInput(); }
+      // スタンプ(長い [[stamp:…]])は入力欄に戻さない
+      if (ta && !ta.value && !(window.BroStamps && BroStamps.parse(content))) { ta.value = content; if (window.fitMsgInput) fitMsgInput(); }
       if (window.BroBlock) BroBlock.applyBlocked(true);
     } else {
       console.error('send response missing message:', data);

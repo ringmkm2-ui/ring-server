@@ -3305,7 +3305,8 @@ function openPreviewCipher(cipher, fromMe, peerId, wantFull) {
   }
   if (wantFull) return text;
   if (text !== null) {
-    text = pvStamp(text.replace(/\s+/g, ' ').trim().slice(0, 120));
+    // スタンプかどうかは切る前に見る(自作スタンプは長いので、先に切ると [[stamp:… の文字が出てしまう)
+    text = pvStamp(text.replace(/\s+/g, ' ').trim()).slice(0, 120);
     if (_pvCache.size > 300) _pvCache.clear();
     _pvCache.set(cipher, text);
   }
@@ -3322,7 +3323,8 @@ function openPreviewRatchet(cipher, fromMe, peerId) {
     if (text[0] === '{') {
       try { const j = JSON.parse(text); if (j && typeof j.text === 'string') text = j.text || (j.mediaType ? t2('preview_image', '画像が送信されました') : ''); } catch (e) {}
     }
-    text = pvStamp(text.replace(/\s+/g, ' ').trim().slice(0, 120));
+    // スタンプかどうかは切る前に見る(自作スタンプは長いので、先に切ると [[stamp:… の文字が出てしまう)
+    text = pvStamp(text.replace(/\s+/g, ' ').trim()).slice(0, 120);
     if (_pvCache.size > 300) _pvCache.clear();
     _pvCache.set(cipher, text);
     document.querySelectorAll('.tmsg[data-pv-cipher]').forEach(el => { if (el.__pvCipher === cipher) el.textContent = text; });
