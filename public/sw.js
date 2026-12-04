@@ -6,7 +6,7 @@
 // 新しいコードをデプロイしても誰にも届かない(いわゆる「アプリを開いても
 // 更新されない」問題の典型的な原因)。
 // CACHE_VERSIONはbump-version.js実行時に自動で書き換えられる。
-const CACHE_VERSION = 'v2.2.5';
+const CACHE_VERSION = 'v2.3.0';
 const CACHE_NAME = `bro-chat-${CACHE_VERSION}`;
 
 // 通知の本文をこの端末の中でだけ復号するため(サーバーは本文を読めないまま)
@@ -259,7 +259,9 @@ self.addEventListener('push', event => {
       const { senderId, senderName, senderPic, preview, cipher, senderPub } = data;
       const title = senderName || 'メッセージ';
       event.waitUntil((async () => {
-      const text = (await swDecrypt(cipher, senderPub, senderId)) || preview || 'メッセージ';
+      let text = (await swDecrypt(cipher, senderPub, senderId)) || preview || 'メッセージ';
+      // スタンプ(本文が [[stamp:ID]] だけ。自作スタンプはIDが長い符号)は中身の文字列を出さない
+      if (/^\s*\[\[stamp:[0-9a-z_.]+(\]\]\s*$|…$)/.test(text)) text = 'スタンプ';
       const options = {
         body: text,
         icon: notifIcon(senderPic),
