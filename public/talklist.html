@@ -1049,6 +1049,22 @@ window.ensureGroupCrypto = (function () {
           </button>
         </div>
 
+        <div class="card" id="acctStampCard">
+          <div class="slabel" data-i18n="stamp_title">スタンプ</div>
+          <button type="button" class="acr" data-stamp="create">
+            <svg viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+            <span class="ac-t" data-i18n="stamp_create_title">スタンプを作る</span><svg class="ac-chev" viewBox="0 0 24 24" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
+          </button>
+          <button type="button" class="acr" data-stamp="photo">
+            <svg viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span class="ac-t" data-i18n="stamp_create_photo">写真で作る</span><svg class="ac-chev" viewBox="0 0 24 24" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
+          </button>
+          <button type="button" class="acr" data-stamp="mine">
+            <svg viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/></svg>
+            <span class="ac-t" data-i18n="stamp_tab_mine">マイスタンプ</span><span class="ac-s" id="acStampMeta"></span><svg class="ac-chev" viewBox="0 0 24 24" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
+          </button>
+        </div>
+
         <!-- 友達リクエストセクション -->
         <div class="card" id="pendingRequestsCard" style="display:none;">
           <div class="slabel" data-i18n="friend_requests">友達リクエスト</div>
@@ -1108,7 +1124,7 @@ window.ensureGroupCrypto = (function () {
       </section>
     </main>
   </div>
-  <div class="version-badge">Bro Chat v2.3.0</div>
+  <div class="version-badge">Bro Chat v2.3.1</div>
 </div>
 <!-- 全画面で重ねる視聴ページ/チャンネルページ。変形(transform)やぼかしを持つ親の中に置くと
      position:fixed が親の枠に閉じ込められ、下のタブバーも上に出てしまうので、bodyの直下に置く -->
@@ -7669,6 +7685,22 @@ function openPostMenu(p) {
     else if (k === 'liked') openLiked();
     else if (k === 'received') openReceived();
   });
+
+  // ホームのスタンプ欄: 作る・写真で作る・マイスタンプ(送らずに作る・直すだけ)
+  const stampCard = document.getElementById('acctStampCard');
+  const acStamp = document.getElementById('acStampMeta');
+  function paintStamps() {
+    try { if (acStamp && window.BroStamps) acStamp.textContent = String(BroStamps.myList().length); } catch (_) {}
+  }
+  paintStamps();
+  if (stampCard) stampCard.addEventListener('click', e => {
+    const b = e.target.closest('[data-stamp]'); if (!b || !window.BroStamps) return;
+    if (window.LiquidGlass) window.LiquidGlass.haptic('selection');
+    const k = b.dataset.stamp;
+    if (k === 'mine') BroStamps.openPicker({ manage: true, onChange: paintStamps });
+    else BroStamps.openEditor({ photo: k === 'photo', onSaved: paintStamps });
+  });
+  window.addEventListener('storage', paintStamps);
 
   // スクロールしたらバーにチャンネル名を出す
   const cEl = chan.el();
