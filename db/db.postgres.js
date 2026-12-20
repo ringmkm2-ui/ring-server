@@ -103,6 +103,9 @@ async function initDB() {
     await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT DEFAULT 0');
     await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS backup_codes TEXT');
     await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS real_name TEXT'); // 本名(本人と運営だけが見る)
+    // 新規登録の承認: NULL=承認済み(以前からいる人も含む) / 'pending'=管理者の承認待ち / 'rejected'=断った
+    await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS approval TEXT');
+    await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS signup_ip TEXT'); // 登録した時の接続元(承認するか決める材料)
     await pool.query('ALTER TABLE key_backups ADD COLUMN IF NOT EXISTS strong BOOLEAN DEFAULT false').catch(() => {}); // 今の基準のパスフレーズで預けたか
     // パスワード総当たり対策(アカウント単位): 連続失敗回数とロック解除時刻(ms)
     await pool.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_count INTEGER DEFAULT 0');

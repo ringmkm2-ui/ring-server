@@ -114,4 +114,20 @@ function notifyFriendChange(a, b) {
   } catch (_) {}
 }
 
-module.exports = { INVALID, normalizeCode, loadInvite, claimInvite, releaseInvite, makeFriends, notifyFriendChange, markRemoved, clearRemoved, wasRemoved };
+// 招待コードを使った新規登録のあと、コードの持ち主と友だちにする(登録時にコードを使った人だけ)。
+// 承認制の時は、管理者が承認した時に呼ぶ(承認前の人は招待した人の友だち一覧に出さない)
+async function befriendInviters(userId) {
+  const reds = await db.all(
+    `SELECT c.owner_id AS owner_id FROM invite_redemptions r JOIN invite_codes c ON c.code = r.code
+      JOIN users u ON u.id = c.owner_id AND substr(u.username, 1, 8) != 'deleted_'
+     WHERE r.user_id = ?`,
+    [userId]
+  );
+  for (const r of reds) {
+    if (!r.owner_id || r.owner_id === userId) continue;
+    await makeFriends(userId, r.owner_id);
+    notifyFriendChange(userId, r.owner_id);
+  }
+}
+
+module.exports = { INVALID, normalizeCode, loadInvite, claimInvite, releaseInvite, makeFriends, notifyFriendChange, markRemoved, clearRemoved, wasRemoved, befriendInviters };

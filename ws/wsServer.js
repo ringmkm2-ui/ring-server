@@ -610,6 +610,12 @@ function initWebSocketServer(server) {
           setTimeout(() => { try { ws.close(4003, 'banned'); } catch (e) {} }, 300);
           return;
         }
+        // 管理者の承認待ち(utils/approval.js)。承認されるまで繋がせない
+        if (payload.pendingApproval) {
+          ws.send(JSON.stringify({ type: 'approval_pending' }));
+          setTimeout(() => { try { ws.close(4005, 'approval pending'); } catch (e) {} }, 300);
+          return;
+        }
         userId = payload.userId;
         ws.sessionId = payload.sid || null;
         clearTimeout(authTimer);

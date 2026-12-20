@@ -86,7 +86,7 @@ router.get('/stats', asyncHandler(async (req, res) => {
   const now = Date.now();
   res.json({
     version: pkg.version,
-    adminApi: 3,
+    adminApi: 4, // 4: 新規アカウントの承認(承認待ちの一覧・承認・拒否)
     uptimeSec: Math.floor(process.uptime()),
     memoryMB: Math.round(process.memoryUsage().rss / 1048576),
     users: await count("SELECT COUNT(*) AS n FROM users WHERE password_hash <> ''"),
@@ -100,6 +100,7 @@ router.get('/stats', asyncHandler(async (req, res) => {
     newUsers7d: await count("SELECT COUNT(*) AS n FROM users WHERE substr(username, 1, 8) != 'deleted_' AND created_at >= ?", [sqlTime(now - 7 * 24 * 3600 * 1000)]),
     openReports: await count("SELECT COUNT(*) AS n FROM reports WHERE status = 'open'"),
     bannedUsers: await count("SELECT COUNT(*) AS n FROM users WHERE substr(username, 1, 8) != 'deleted_' AND banned_until > ?", [now]),
+    pendingUsers: await count("SELECT COUNT(*) AS n FROM users WHERE substr(username, 1, 8) != 'deleted_' AND approval = 'pending'"),
     dbMs,
     wsConnections,
   });
@@ -107,7 +108,7 @@ router.get('/stats', asyncHandler(async (req, res) => {
 
 // ---- ユーザー ----
 const USER_COLS = `u.id, u.user_id, u.username, u.display_name, u.real_name, u.bio, u.profile_pic, u.created_at,
-       u.banned_until, u.ban_reason, u.email_verified_at, u.totp_enabled, u.password_hash,
+       u.banned_until, u.ban_reason, u.email_verified_at, u.totp_enabled, u.password_hash, u.approval, u.signup_ip,
        (SELECT MAX(s.last_seen_at) FROM user_sessions s WHERE s.user_id = u.id) AS last_seen`;
 
 // username -> 失敗回数。IN の個数が増えすぎないよう分けて引く
@@ -143,12 +144,14 @@ function toUser(u, fails, isOnline) {
     emailVerified: !!u.email_verified_at,
     googleOnly: !u.password_hash,
     totp: !!u.totp_enabled,
+    approval: u.approval || null, // null=承認済み / 'pending'=承認待ち / 'rejected'=断った
+    signupIp: u.signup_ip || null,
   };
 }
 
 router.get('/users', asyncHandler(async (req, res) => {
   const q = String(req.query.q || '').trim().slice(0, 60);
-  const filter = ['all', 'online', 'banned', 'locked'].includes(req.query.filter) ? req.query.filter : 'all';
+  const filter = ['all', 'online', 'banned', 'locked', 'pending'].includes(req.query.filter) ? req.query.filter : 'all';
   const sort = ['created', 'name', 'lastSeen'].includes(req.query.sort) ? req.query.sort : 'created';
   const order = req.query.order === 'asc' ? 'ASC' : 'DESC';
   const limit = intParam(req.query.limit, 1, 200, 50);
@@ -162,6 +165,7 @@ router.get('/users', asyncHandler(async (req, res) => {
     params.push(like, like, like, like);
   }
   if (filter === 'banned') { where.push('u.banned_until > ?'); params.push(Date.now()); }
+  if (filter === 'pending') where.push("u.approval = 'pending'");
   const orderBy = sort === 'name' ? `LOWER(COALESCE(t.display_name, '')) ${order}, t.id`
     : sort === 'lastSeen' ? `CASE WHEN t.last_seen IS NULL THEN 1 ELSE 0 END, t.last_seen ${order}, t.id`
     : `t.created_at ${order}, t.id`;
@@ -291,6 +295,103 @@ router.post('/users/:id/ban', asyncHandler(async (req, res) => {
   try { require('../ws/wsServer').disconnectBanned(u.id, until); } catch (e) {}
   await audit(req, 'user.ban', userTarget(u), reason ? `${hours}時間: ${reason}` : `${hours}時間`);
   res.json({ ok: true, bannedUntil: until });
+}));
+
+// ---- 新規アカウントの承認(utils/approval.js) ----
+// 承認待ち(または断った)アカウントの一覧。決めるための材料(本名・メール・招待した人・登録時のIP)も返す
+// ?status=pending(既定) | rejected
+router.get('/pending-users', asyncHandler(async (req, res) => {
+  const status = req.query.status === 'rejected' ? 'rejected' : 'pending';
+  const rows = await db.all(
+    `SELECT ${USER_COLS} FROM users u
+      WHERE u.approval = ? AND substr(u.username, 1, 8) != 'deleted_'
+      ORDER BY u.created_at DESC LIMIT 200`,
+    [status]
+  );
+  const ids = rows.map(r => r.id);
+  const invites = new Map();
+  const lastIps = new Map();
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = ids.slice(i, i + 200);
+    const qs = part.map(() => '?').join(',');
+    const reds = await db.all(
+      `SELECT r.user_id AS user_id, r.code AS code, r.redeemed_ms AS redeemed_ms,
+              o.id AS owner_id, o.user_id AS owner_code, o.display_name AS owner_name
+         FROM invite_redemptions r JOIN invite_codes c ON c.code = r.code LEFT JOIN users o ON o.id = c.owner_id
+        WHERE r.user_id IN (${qs}) ORDER BY r.redeemed_ms`,
+      part
+    );
+    for (const x of reds) {
+      if (!invites.has(x.user_id)) invites.set(x.user_id, []);
+      invites.get(x.user_id).push({ code: x.code, redeemedAt: Number(x.redeemed_ms) || null, inviter: x.owner_id ? { id: x.owner_id, userId: x.owner_code, displayName: x.owner_name } : null });
+    }
+    const ses = await db.all(`SELECT user_id, ip, created_at FROM user_sessions WHERE user_id IN (${qs}) ORDER BY created_at DESC`, part);
+    for (const x of ses) if (x.ip && !lastIps.has(x.user_id)) lastIps.set(x.user_id, x.ip);
+  }
+  const fails = await failsFor(rows.map(u => u.username));
+  const isOnline = getOnlineFn();
+  res.json({
+    status,
+    users: rows.map(u => ({
+      ...toUser(u, fails, isOnline),
+      guest: /^guest_/.test(String(u.username || '')),
+      invites: invites.get(u.id) || [],
+      lastIp: lastIps.get(u.id) || null,
+    })),
+  });
+}));
+
+async function findForApproval(id) {
+  const s = String(id).slice(0, 100);
+  return db.get(
+    "SELECT id, user_id, username, display_name, approval, signup_ip FROM users WHERE (id = ? OR user_id = ?) AND substr(username, 1, 8) != 'deleted_'",
+    [s, s]
+  );
+}
+
+// 承認する。承認待ちの間は止めていた「公式アカウント・招待した人と友だちになる」もここで行う。
+// 一度断った人も、ここから承認し直せる(断った時に切ったセッションは戻らないので、ログインし直してもらう)
+router.post('/users/:id/approve', asyncHandler(async (req, res) => {
+  const u = await findForApproval(req.params.id);
+  if (!u) return res.status(404).json({ error: 'ユーザーが見つかりません' });
+  if (u.approval !== 'pending' && u.approval !== 'rejected') return res.status(409).json({ error: 'このアカウントは承認待ちではありません' });
+  const r = await db.run("UPDATE users SET approval = NULL WHERE id = ? AND approval IN ('pending', 'rejected')", [u.id]);
+  if (!r || !r.changes) return res.status(409).json({ error: 'このアカウントは承認待ちではありません' });
+  await require('../utils/approval').onApproved(u.id);
+  // 承認待ちの画面を開いている端末に知らせる(承認待ちの間はWebSocketに繋がっていないので、届かなくても画面が自分で確かめる)
+  try { require('../ws/wsServer').broadcastToUser(u.id, { type: 'approval_granted' }); } catch (e) {}
+  await audit(req, 'user.approve', userTarget(u), u.approval === 'rejected' ? '断っていた登録を承認' : '登録を承認');
+  res.json({ ok: true });
+}));
+
+// 断る。そのアカウントは使えなくなり(全セッション失効)、同じメールで登録し直すこともできない。
+// body: { blockIp?: true } で、登録した時の接続元(IP)も止める
+router.post('/users/:id/reject', asyncHandler(async (req, res) => {
+  const u = await findForApproval(req.params.id);
+  if (!u) return res.status(404).json({ error: 'ユーザーが見つかりません' });
+  if (u.approval !== 'pending') return res.status(409).json({ error: 'このアカウントは承認待ちではありません' });
+  const body = req.body || {};
+  if (body.blockIp != null && typeof body.blockIp !== 'boolean') return res.status(400).json({ error: 'blockIp は true か false で指定してください' });
+  const r = await db.run("UPDATE users SET approval = 'rejected' WHERE id = ? AND approval = 'pending'", [u.id]);
+  if (!r || !r.changes) return res.status(409).json({ error: 'このアカウントは承認待ちではありません' });
+  await db.run('UPDATE users SET token_revoked_at = CURRENT_TIMESTAMP WHERE id = ?', [u.id]);
+  await db.run("UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP, revoked_reason = 'admin_reject' WHERE user_id = ? AND revoked_at IS NULL", [u.id]);
+  try { sessionEvents.emit('revoked', { userId: u.id }); } catch (e) {}
+  let ipBlock = null;
+  if (body.blockIp === true) {
+    if (!u.signup_ip) ipBlock = { error: '登録した時の接続元が記録されていません' };
+    else {
+      const b = await require('../utils/ipBlocks').add(u.signup_ip, { reason: (u.display_name || u.user_id) + ' の登録を拒否', userId: u.id });
+      if (b.error) ipBlock = { error: b.error };
+      else {
+        ipBlock = { cidr: b.cidr };
+        try { require('../ws/wsServer').disconnectBlockedIps(); } catch (e) {}
+        await audit(req, 'ip.block', userTarget(u), b.cidr + ': 登録を拒否');
+      }
+    }
+  }
+  await audit(req, 'user.reject', userTarget(u), '登録を拒否' + (ipBlock && ipBlock.cidr ? '(接続元も停止)' : ''));
+  res.json({ ok: true, ipBlock });
 }));
 
 // 接続元(IP)を止める。止めた所からは、登録・ログインも含めて API と WebSocket が使えなくなる

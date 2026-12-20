@@ -59,7 +59,8 @@ test('stats: 追加項目が入っていて、既存の項目も残っている'
     const r = await adm('GET', '/stats');
     assert.equal(r.status, 200);
     const d = r.data;
-    assert.equal(d.adminApi, 3);
+    assert.equal(d.adminApi, 4);
+    assert.equal(typeof d.pendingUsers, 'number');
     for (const k of ['version', 'uptimeSec', 'memoryMB', 'users', 'online', 'messages', 'groupMessages', 'groups', 'posts', 'activeSessions']) assert.ok(k in d, k);
     assert.ok(d.newUsers24h >= 3, 'newUsers24h=' + d.newUsers24h);
     assert.ok(d.newUsers7d >= d.newUsers24h);
