@@ -115,7 +115,8 @@ test('sendAt なし = すぐ送る。latest で読めて、改行がそのまま
   const r = await adm('POST', '/announcements', { ...VALID(), version: '1.40.0' });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   sentId = r.data.announcement.id;
-  const a = await waitFor(async () => { const x = await getAnn(sentId); return x && x.status === 'sent' ? x : null; });
+  // 「送った」の印が付いてから送信先の人数が書かれるまでに少し間がある(PostgreSQLだと見えることがある)ので、両方そろうまで待つ
+  const a = await waitFor(async () => { const x = await getAnn(sentId); return x && x.status === 'sent' && x.recipients != null ? x : null; });
   assert.ok(a, 'sent');
   assert.ok(a.sentAt);
   assert.equal(a.recipients, 1); // FCM を登録した alice だけ
