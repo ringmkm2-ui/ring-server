@@ -38,12 +38,27 @@ const unbanLimiter = rateLimit({
   message: { error: '試行が多すぎます。しばらくしてからお試しください。' },
 });
 const sha = s => crypto.createHash('sha256').update(String(s)).digest();
+// IPごとの制限に加えて、アカウントごとにも1日5回まで(接続元を変えながら管理キーを当てずっぽうされないように)
+const UNBAN_MISS_MAX = 5, UNBAN_MISS_WINDOW_MS = 24 * 60 * 60 * 1000;
+const unbanMisses = new Map(); // userId -> { n, since }
+function unbanMissCount(userId) {
+  const m = unbanMisses.get(userId);
+  if (!m || Date.now() - m.since > UNBAN_MISS_WINDOW_MS) { unbanMisses.delete(userId); return 0; }
+  return m.n;
+}
 router.post('/unban-self', unbanLimiter, verifyToken, asyncHandler(async (req, res) => {
   const key = process.env.ADMIN_API_KEY;
   const given = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
+  const me = String(req.user.userId);
+  if (unbanMissCount(me) >= UNBAN_MISS_MAX) return res.status(429).json({ error: '試行が多すぎます。しばらくしてからお試しください。' });
   if (!key || key.length < 16 || !given || !crypto.timingSafeEqual(sha(given), sha(key))) {
+    const m = unbanMisses.get(me);
+    if (m && Date.now() - m.since <= UNBAN_MISS_WINDOW_MS) m.n++;
+    else unbanMisses.set(me, { n: 1, since: Date.now() });
+    if (unbanMisses.size > 10000) unbanMisses.clear();
     return res.status(401).json({ error: '管理キーが違います' });
   }
+  unbanMisses.delete(me);
   await db.run('UPDATE users SET banned_until = NULL, ban_reason = NULL WHERE id = ?', [req.user.userId]);
   res.json({ ok: true });
 }));

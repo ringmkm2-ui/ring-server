@@ -182,7 +182,7 @@ describe('入力中・WebSocket', () => {
   });
 
   test('偽トークンでは認証できない', async () => {
-    await assert.rejects(S.connect({ token: 'bad.token.here', ip: '10.9.9.9' }));
+    await assert.rejects(S.connect({ token: 'bad.token.here', ip: '11.9.9.9' }));
   });
 });
 

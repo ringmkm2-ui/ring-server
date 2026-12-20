@@ -467,6 +467,9 @@
       const d = await BC.api('GET', '/api/admin/users/' + encodeURIComponent(cur.id));
       if (my !== dseq) return;
       cur.detail = d; cur.error = null;
+      // 止めている接続元(IP)。古いサーバーには無いので、読めなければ出さない
+      try { const b = await BC.api('GET', '/api/admin/ip-blocks'); if (my === dseq) cur.ipBlocks = b.blocks || []; }
+      catch (e) { if (my === dseq) cur.ipBlocks = null; }
     } catch (e) {
       if (my !== dseq) return;
       cur.error = errMsg(e);
@@ -493,6 +496,19 @@
   function field(label, value, extra) {
     if (value == null || value === '') return null;
     return h('div', { class: 'kv' }, h('dt', null, label), h('dd', null, value, extra || null));
+  }
+
+  // セッションの接続元(IP)を止めるボタン。内部のアドレス(10.x など)は止めると全員が使えなくなるので出さない
+  function ipBlockBtn(ip) {
+    if (!ip || !BC.S.v2 || !cur.ipBlocks) return null;
+    if (/^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.|::1$|f[cd]|fe[89ab])/i.test(ip)) return null;
+    if (cur.ipBlocks.some(x => x.cidr === ip + (ip.includes(':') ? '/128' : '/32'))) return tag('IP停止中', 'mute');
+    const u = Object.assign({}, cur.hint, cur.detail ? cur.detail.user : {});
+    return h('button', { class: 'btn sm danger-o', type: 'button', onclick: ev => {
+      const b = ev.currentTarget;
+      BC.confirm({ title: 'この接続元を止める', message: ip + ' からは、登録・ログインも含めて Bro Chat が使えなくなる。同じ回線の他の人も使えなくなることがある。', okText: '止める', danger: true })
+        .then(ok => ok && runOp(b, () => BC.api('POST', '/api/admin/ip-blocks', { ip, userId: cur.id, reason: (u.displayName || u.username || '') + ' の接続元' }), '接続元を止めた'));
+    } }, 'IPを止める');
   }
 
   function paintDrawer(first) {
@@ -590,6 +606,7 @@
             h('span', { class: 'ses-dev' }, s.device || '(不明な端末)'),
             h('span', { class: 'muted' }, [s.ip, '作成 ' + fmt.dt(s.createdAt), '最終 ' + fmt.rel(s.lastSeenAt)].filter(Boolean).join(' · ')),
             s.revoked ? h('span', { class: 'muted' }, '失効 ' + (s.revokedAt ? fmt.dt(s.revokedAt) : '') + ' · 理由: ' + (REVOKE_WHY[s.revokedReason] || '記録なし(この機能より前に失効)')) : null),
+          ipBlockBtn(s.ip),
           s.revoked ? tag('失効済み', 'mute')
             : h('button', { class: 'btn sm danger-o', type: 'button', onclick: ev => {
               const b = ev.currentTarget;
@@ -597,6 +614,21 @@
                 .then(ok => ok && runOp(b, () => BC.api('POST', '/api/admin/users/' + encodeURIComponent(id) + '/sessions/' + encodeURIComponent(s.id) + '/revoke'), 'セッションを失効させた'));
             } }, '失効'))))
           : h('p', { class: 'muted' }, 'セッションなし')));
+      if (cur.ipBlocks) {
+        const bl = cur.ipBlocks;
+        body.appendChild(h('section', { class: 'sec' }, h('h4', null, '止めている接続元(全体)', h('span', { class: 'muted' }, ' ' + bl.length)),
+          bl.length ? h('ul', { class: 'sessions' }, bl.map(x => h('li', { class: 'ses' },
+            h('span', { class: 'ses-ic' }, icon('ban', 16)),
+            h('div', { class: 'ses-text' },
+              h('span', { class: 'ses-dev' }, x.cidr),
+              h('span', { class: 'muted' }, [x.reason, x.createdAt ? '追加 ' + fmt.dt(x.createdAt) : ''].filter(Boolean).join(' · '))),
+            h('button', { class: 'btn sm', type: 'button', onclick: ev => {
+              const b = ev.currentTarget;
+              BC.confirm({ title: '接続元の停止を解く', message: x.cidr + ' からまた使えるようにする。', okText: '解除する' })
+                .then(ok => ok && runOp(b, () => BC.api('POST', '/api/admin/ip-blocks/remove', { ip: x.cidr }), '停止を解いた'));
+            } }, '解除'))))
+            : h('p', { class: 'muted' }, 'なし')));
+      }
       const rep = (title, list, who) => h('section', { class: 'sec' }, h('h4', null, title, h('span', { class: 'muted' }, ' ' + list.length)),
         list.length ? h('div', { class: 'replist' }, list.map(r => BC.reportCard(r, { compact: true, who, noLink: true }))) : h('p', { class: 'muted' }, 'なし'));
       body.appendChild(rep('この人への報告', d.reportsAgainst || [], 'reporter'));
