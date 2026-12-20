@@ -604,6 +604,20 @@ async function initDB() {
     console.log('[db] admin_audit migration skip:', e.message);
   }
 
+  // 管理者が止めた接続元(IPまたはIPの範囲)。ここに当たる所からはAPIもWebSocketも使えない
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS ip_blocks (
+        cidr TEXT PRIMARY KEY,
+        reason TEXT,
+        user_id TEXT,
+        created_ms BIGINT NOT NULL
+      )
+    `);
+  } catch (e) {
+    console.log('[db] ip_blocks migration skip:', e.message);
+  }
+
   // 全員へのお知らせ(リリースのお知らせ等)。管理APIから作り、send_at が来たら utils/announcements.js が送る
   try {
     await pool.query(`

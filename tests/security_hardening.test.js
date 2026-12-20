@@ -24,7 +24,7 @@ async function makeGuest(S, host, name = 'Guest') {
   const code = (await host.call('POST', '/api/invites', { maxUses: null, expiresInDays: null })).data.invite.code;
   const r = await S.req('POST', '/api/auth/register-invite', { body: { code, displayName: name, realName: '田中 太郎' } });
   assert.equal(r.status, 200, JSON.stringify(r));
-  const ip = `10.77.${Math.floor(Math.random() * 200)}.${Math.floor(Math.random() * 200)}`;
+  const ip = `11.77.${Math.floor(Math.random() * 200)}.${Math.floor(Math.random() * 200)}`;
   const g = { ...r.data, ip };
   g.call = (m, p, body) => S.req(m, p, { token: g.token, body, ip });
   return g;
@@ -57,7 +57,7 @@ test('1: 待ち行列が溢れたら503。失敗に数えず、空いたら正�
   const S = await startServer({ PASSWORD_QUEUE_MAX: '4' });
   try {
     const u = await S.user('Q');
-    const ip = '10.9.9.9';
+    const ip = '11.9.9.9';
     const rs = await Promise.all(Array.from({ length: 30 }, () => S.req('POST', '/api/auth/login', { ip, body: { username: rndName('q'), password: 'wrongpass1234' } })));
     assert.ok(rs.some(r => r.status === 503), '待ち行列の上限が効いていない');
     assert.ok(rs.every(r => [401, 503].includes(r.status)));
@@ -66,9 +66,9 @@ test('1: 待ち行列が溢れたら503。失敗に数えず、空いたら正�
     assert.equal(ok.status, 200, JSON.stringify(ok));
     // 503は失敗に数えない(同じ宛先へ混雑中に送っても、ロックされない)
     const name = rndName('busy');
-    await Promise.all(Array.from({ length: 30 }, () => S.req('POST', '/api/auth/login', { ip: '10.9.9.8', body: { username: name, password: 'wrongpass1234' } })));
+    await Promise.all(Array.from({ length: 30 }, () => S.req('POST', '/api/auth/login', { ip: '11.9.9.8', body: { username: name, password: 'wrongpass1234' } })));
     await sleep(1500);
-    assert.equal((await S.req('POST', '/api/auth/login', { ip: '10.9.9.7', body: { username: name, password: 'wrongpass1234' } })).status, 401);
+    assert.equal((await S.req('POST', '/api/auth/login', { ip: '11.9.9.7', body: { username: name, password: 'wrongpass1234' } })).status, 401);
   } finally { await S.stop(); }
 });
 
@@ -188,22 +188,22 @@ test('4: 他のIPからの失敗で本人が締め出されない。アカウン
       return out;
     };
     const none = rndName('nobody');
-    const a1 = await attack(u.username, '10.1.1.1', 9), a2 = await attack(none, '10.1.1.1', 9);
+    const a1 = await attack(u.username, '11.1.1.1', 9), a2 = await attack(none, '11.1.1.1', 9);
     assert.deepEqual(a1, [...Array(8).fill(401), LOCK_LOGIN]);
     assert.deepEqual(a2, a1, '未登録のアドレスとロックの出方が違う');
-    assert.equal((await S.req('POST', '/api/auth/login', { ip: '10.1.1.2', body: { username: u.username, password: u.password } })).status, 200, '第三者のせいで本人が入れない');
+    assert.equal((await S.req('POST', '/api/auth/login', { ip: '11.1.1.2', body: { username: u.username, password: u.password } })).status, 200, '第三者のせいで本人が入れない');
     // 同じIPでも正しければ入れない(ロック中)が、大文字小文字を変えても回避できない
-    assert.equal((await S.req('POST', '/api/auth/login', { ip: '10.1.1.1', body: { username: u.username.toUpperCase(), password: 'wrong12345' } })).status, LOCK_LOGIN);
+    assert.equal((await S.req('POST', '/api/auth/login', { ip: '11.1.1.1', body: { username: u.username.toUpperCase(), password: 'wrong12345' } })).status, LOCK_LOGIN);
 
     // アカウント全体: IPを散らしても50回で止まる
     const v = await S.user('W');
     const none2 = rndName('nobody');
     for (let i = 0; i < 25; i++) {
-      await attack(v.username, `10.2.${i}.1`, 2);
-      await attack(none2, `10.2.${i}.1`, 2);
+      await attack(v.username, `11.2.${i}.1`, 2);
+      await attack(none2, `11.2.${i}.1`, 2);
     }
-    const blocked = await S.req('POST', '/api/auth/login', { ip: '10.3.3.3', body: { username: v.username, password: v.password } });
-    const blocked2 = await S.req('POST', '/api/auth/login', { ip: '10.3.3.3', body: { username: none2, password: 'x12345678' } });
+    const blocked = await S.req('POST', '/api/auth/login', { ip: '11.3.3.3', body: { username: v.username, password: v.password } });
+    const blocked2 = await S.req('POST', '/api/auth/login', { ip: '11.3.3.3', body: { username: none2, password: 'x12345678' } });
     assert.equal(blocked.status, LOCK_LOGIN);
     assert.equal(blocked2.status, LOCK_LOGIN);
     assert.deepEqual(blocked.data, blocked2.data);
@@ -215,12 +215,12 @@ test('4: 管理者のロック解除で全体の上限も戻る', async () => {
   const S = await startServer({ ADMIN_API_KEY: key });
   try {
     const v = await S.user('W');
-    for (let i = 0; i < 25; i++) for (let j = 0; j < 2; j++) await S.req('POST', '/api/auth/login', { ip: `10.4.${i}.1`, body: { username: v.username, password: 'wrongwrong' + j } });
+    for (let i = 0; i < 25; i++) for (let j = 0; j < 2; j++) await S.req('POST', '/api/auth/login', { ip: `11.4.${i}.1`, body: { username: v.username, password: 'wrongwrong' + j } });
     const adm = async (m, p) => { const x = await fetch(S.base + '/api/admin' + p, { method: m, headers: { 'x-admin-key': key, 'x-forwarded-for': '9.9.9.9', 'content-type': 'application/json' } }); return { status: x.status, data: await x.json() }; };
     const list = await adm('GET', '/users?q=' + encodeURIComponent(v.username));
     assert.equal(list.data.users[0].locked, true, '管理画面にロックが見えない');
     assert.equal((await adm('POST', `/users/${v.userId}/unlock`)).status, 200);
-    assert.equal((await S.req('POST', '/api/auth/login', { ip: '10.4.0.1', body: { username: v.username, password: v.password } })).status, 200);
+    assert.equal((await S.req('POST', '/api/auth/login', { ip: '11.4.0.1', body: { username: v.username, password: v.password } })).status, 200);
   } finally { await S.stop(); }
 });
 
@@ -235,23 +235,23 @@ test('4: 再設定コードの失敗は アカウント+IP 15回 / アカウン�
     const none = rndName('rsnone');
     const tryWrong = (name, ip) => S.req('POST', '/api/auth/reset-password', { ip, body: { username: name, code: '000000', newPassword: 'Zz9!newpassWordqq' } });
     const seq = async (name, ip, n) => { const o = []; for (let i = 0; i < n; i++) o.push((await tryWrong(name, ip)).status); return o; };
-    const s1 = await seq(username, '10.5.1.1', 16), s2 = await seq(none, '10.5.1.1', 16);
+    const s1 = await seq(username, '11.5.1.1', 16), s2 = await seq(none, '11.5.1.1', 16);
     assert.deepEqual(s1, [...Array(15).fill(400), 429]);
     assert.deepEqual(s2, s1, '未登録のアドレスとロックの出方が違う');
 
     // 本人が別のIPからコードを受け取って再設定できる
     const n0 = smtp.mails.length;
-    assert.equal((await S.req('POST', '/api/auth/forgot-password', { ip: '10.5.2.2', body: { username } })).status, 200);
+    assert.equal((await S.req('POST', '/api/auth/forgot-password', { ip: '11.5.2.2', body: { username } })).status, 200);
     await waitFor(() => smtp.mails.length > n0);
     const real = smtp.lastCode(username);
-    const ok = await S.req('POST', '/api/auth/reset-password', { ip: '10.5.2.2', body: { username, code: real, newPassword: 'Zz9!newpassWordqq' } });
+    const ok = await S.req('POST', '/api/auth/reset-password', { ip: '11.5.2.2', body: { username, code: real, newPassword: 'Zz9!newpassWordqq' } });
     assert.equal(ok.status, 200, JSON.stringify(ok));
-    assert.equal((await S.req('POST', '/api/auth/login', { ip: '10.5.2.2', body: { username, password: 'Zz9!newpassWordqq' } })).status, 200);
+    assert.equal((await S.req('POST', '/api/auth/login', { ip: '11.5.2.2', body: { username, password: 'Zz9!newpassWordqq' } })).status, 200);
 
     // アカウント全体は60回で止まる
     const none2 = rndName('rsnone');
-    for (let i = 0; i < 4; i++) await seq(none2, `10.5.3.${i}`, 15);
-    assert.equal((await tryWrong(none2, '10.5.4.4')).status, 429);
+    for (let i = 0; i < 4; i++) await seq(none2, `11.5.3.${i}`, 15);
+    assert.equal((await tryWrong(none2, '11.5.4.4')).status, 429);
   } finally { await S.stop(); await smtp.close(); }
 });
 
@@ -526,7 +526,7 @@ test('13: ゲスト昇格で、ほかの端末のWSは切れる。昇格した�
     await S.req('POST', '/api/auth/register', { body: { username, password, displayName: 'H', realName: '山田 太郎' } });
     const c = await waitFor(() => smtp.lastCode(username));
     const hv = await S.req('POST', '/api/auth/verify-email', { body: { username, code: c, password } });
-    const host = { ...hv.data, username, password, ip: '10.8.8.8' };
+    const host = { ...hv.data, username, password, ip: '11.8.8.8' };
     host.call = (m, p, body) => S.req(m, p, { token: host.token, body, ip: host.ip });
     const g = await makeGuest(S, host);
     // いまの端末のWSと、持ち出されたトークン(sidの付いていない別の接続)で繋いだWS
@@ -625,7 +625,7 @@ test('15: 壊れたフレームを送られてもプロセスのuncaughtExceptio
 test('15: 回数制限はJSON解析より先に効く。アップロードと普通のAPIは今まで通り', async () => {
   const S = await startServer({ NODE_OPTIONS: `--require ${STUB('stub_gdrive.js')}` });
   try {
-    const ip = '10.6.6.6';
+    const ip = '11.6.6.6';
     const bad = () => fetch(S.base + '/api/auth/features', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip }, body: '{"broken":' });
     const statuses = [];
     for (let i = 0; i < 245; i++) statuses.push((await bad()).status);

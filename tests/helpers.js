@@ -1,6 +1,7 @@
 // テスト用の小道具: サーバーを別プロセスで立ち上げて、APIを叩く。
 // - TEST_DATABASE_URL があれば PostgreSQL(本番と同じ)、無ければ一時ファイルの SQLite で動かす
 // - 登録の回数制限(1時間に5回/IP)に引っかからないよう、ユーザーごとに別の IP(X-Forwarded-For)を名乗る
+//   (10.x などの内部のアドレスは Render の中継として読み飛ばされるので、外のアドレスの 11.x を使う)
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -30,6 +31,8 @@ async function startServer(extraEnv = {}, opts = {}) {
     PORT: String(port),
     JWT_SECRET: 'test-secret-0123456789abcdef0123456789abcdef',
     NODE_ENV: 'test',
+    // 既存のテストは招待コード無しで利用者を作る。招待コード必須の動きは signup_invite.test.js で確かめる
+    SIGNUP_REQUIRES_INVITE: '0',
     ...extraEnv,
   };
   delete env.DATABASE_URL;
@@ -61,7 +64,7 @@ async function startServer(extraEnv = {}, opts = {}) {
   }
 
   let ipSeq = 1;
-  const nextIp = () => `10.${Math.floor(Math.random() * 200)}.${(ipSeq >> 8) & 255}.${ipSeq++ & 255}`;
+  const nextIp = () => `11.${Math.floor(Math.random() * 200)}.${(ipSeq >> 8) & 255}.${ipSeq++ & 255}`;
 
   // 待ちが長いテストの後、サーバーが閉じた keep-alive の接続を使い回して落ちることがある。その時だけ1回やり直す
   async function req(method, p, opts = {}) {

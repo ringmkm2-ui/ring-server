@@ -293,6 +293,40 @@ router.post('/users/:id/ban', asyncHandler(async (req, res) => {
   res.json({ ok: true, bannedUntil: until });
 }));
 
+// 接続元(IP)を止める。止めた所からは、登録・ログインも含めて API と WebSocket が使えなくなる
+// body: { ip: '1.2.3.4' または '1.2.3.0/24', reason?, userId? }
+router.get('/ip-blocks', asyncHandler(async (req, res) => {
+  res.json({ blocks: await require('../utils/ipBlocks').all() });
+}));
+
+router.post('/ip-blocks', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  if (typeof body.ip !== 'string') return res.status(400).json({ error: 'IPアドレスを指定してください' });
+  if (body.reason != null && typeof body.reason !== 'string') return res.status(400).json({ error: '理由は文字列で指定してください' });
+  const reason = String(body.reason || '').trim().slice(0, 200);
+  let target = null;
+  if (body.userId != null) {
+    if (typeof body.userId !== 'string') return res.status(400).json({ error: 'userId は文字列で指定してください' });
+    const u = await findUser(body.userId);
+    if (u) target = u;
+  }
+  const r = await require('../utils/ipBlocks').add(body.ip, { reason, userId: target ? target.id : null });
+  if (r.error) return res.status(400).json({ error: r.error });
+  // 止めた接続元の、今つながっている WebSocket も切る
+  try { require('../ws/wsServer').disconnectBlockedIps(); } catch (e) {}
+  await audit(req, 'ip.block', target ? userTarget(target) : { type: 'ip', id: r.cidr }, r.cidr + (reason ? ': ' + reason : ''));
+  res.json({ ok: true, cidr: r.cidr });
+}));
+
+router.post('/ip-blocks/remove', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  if (typeof body.ip !== 'string') return res.status(400).json({ error: 'IPアドレスを指定してください' });
+  const r = await require('../utils/ipBlocks').remove(body.ip);
+  if (!r.removed) return res.status(404).json({ error: 'その接続元は止めていません' });
+  await audit(req, 'ip.unblock', { type: 'ip', id: r.cidr }, r.cidr);
+  res.json({ ok: true, cidr: r.cidr });
+}));
+
 // 端末(セッション)を1つだけ失効させる
 router.post('/users/:id/sessions/:sid/revoke', asyncHandler(async (req, res) => {
   const u = await findUser(req.params.id);

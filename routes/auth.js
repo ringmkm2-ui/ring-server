@@ -109,6 +109,51 @@ async function finishLogin(user, extra = {}, meta) {
   return sessionResponse(user, extra, meta);
 }
 
+// 利用停止中のアカウントには、新しいセッション(トークン)を出さない。
+// 以前はBANした直後でもログインし直せば新しいセッションができ、そのトークンで
+// 停止画面の「管理者として解除」(管理キーの当てずっぽう)を何度でも試せた。
+// パスワードなどの確認が通った後にだけ呼ぶ(停止中かどうかで、アカウントの有無を探られないように)
+async function bannedBody(userId) {
+  const row = await db.get('SELECT banned_until FROM users WHERE id = ?', [userId]);
+  const until = Number(row && row.banned_until) || 0;
+  if (until <= Date.now()) return null;
+  require('../utils/auditLog').setUser(userId);
+  require('../utils/auditLog').mark({ result: 'banned' });
+  return { error: 'このアカウントは利用停止中です', banned: true, bannedUntil: until };
+}
+
+// 新しく始める時は招待コードが必要(招待した人だけが入れるように)。
+// 環境変数 SIGNUP_REQUIRES_INVITE=0 の時だけ、コード無しの登録を許す(以前の動き)
+function signupNeedsInvite() { return process.env.SIGNUP_REQUIRES_INVITE !== '0'; }
+const NEED_INVITE = { error: '登録には招待コードが必要です。招待してくれた人にコードをもらってください', needsInvite: true };
+
+// 招待コードを確かめる。コード無しでよい時は { ok: true, found: null }
+async function checkSignupInvite(rawCode) {
+  const { normalizeCode, loadInvite, INVALID } = require('../utils/inviteCore');
+  const given = typeof rawCode === 'string' && rawCode.trim() !== '';
+  if (!given) return signupNeedsInvite() ? { error: NEED_INVITE, status: 403 } : { ok: true, found: null };
+  const code = normalizeCode(rawCode);
+  const found = code ? await loadInvite(code) : null;
+  if (!found) return { error: INVALID, status: 404 };
+  return { ok: true, found };
+}
+
+// 招待コードを使った新規登録のあと、コードの持ち主と友だちにする(登録時にコードを使った人だけ)
+async function befriendInviters(userId) {
+  const { makeFriends, notifyFriendChange } = require('../utils/inviteCore');
+  const reds = await db.all(
+    `SELECT c.owner_id AS owner_id FROM invite_redemptions r JOIN invite_codes c ON c.code = r.code
+      JOIN users u ON u.id = c.owner_id AND substr(u.username, 1, 8) != 'deleted_'
+     WHERE r.user_id = ?`,
+    [userId]
+  );
+  for (const r of reds) {
+    if (!r.owner_id || r.owner_id === userId) continue;
+    await makeFriends(userId, r.owner_id);
+    notifyFriendChange(userId, r.owner_id);
+  }
+}
+
 async function sendEmailCode(username, ip = null) {
   const row = await db.get('SELECT last_sent_ms FROM email_codes WHERE username = ?', [username]);
   const now = Date.now();
@@ -317,6 +362,10 @@ router.post('/register', registerLimiter, async (req, res) => {
     return res.status(400).json({ error: 'メールアドレスの形式で登録してください' });
   }
 
+  // 招待コード無しの登録を断る(以前はここが誰でも通り、招待していない人がアカウントを作れた)
+  const inv = await checkSignupInvite(req.body.inviteCode);
+  if (inv.error) return res.status(inv.status).json(inv.error);
+
   const passwordHash = await bcrypt.hash(password, 12);
   const existing = await db.get('SELECT id, email_verify_required, email_verified_at FROM users WHERE username = ?', [username]);
   let userId;
@@ -345,6 +394,16 @@ router.post('/register', registerLimiter, async (req, res) => {
     createdNew = true;
   }
 
+  // 招待コードの人数を1つ使う(満杯・期限切れなら、作ったアカウントを消して断る)
+  if (inv.found) {
+    const { claimInvite, INVALID } = require('../utils/inviteCore');
+    const got = await claimInvite(inv.found.inv, userId);
+    if (!got) {
+      if (createdNew) await db.run('DELETE FROM users WHERE id = ?', [userId]);
+      return res.status(404).json(INVALID);
+    }
+  }
+
   if (mailOn) {
     try {
       await sendEmailCode(username, req.ip);
@@ -360,6 +419,7 @@ router.post('/register', registerLimiter, async (req, res) => {
   }
 
   if (createdNew) await require('../utils/officialFriend').befriendOfficial(userId);
+  if (inv.found) await befriendInviters(userId);
   const user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
   res.json(await sessionResponse(user, {}, reqMeta(req)));
 });
@@ -647,8 +707,13 @@ router.post('/verify-email', loginLimiter, async (req, res) => {
       return invalid();
     }
     await db.run('DELETE FROM email_codes WHERE username = ?', [username]);
-    if (!user.email_verified_at) await require('../utils/officialFriend').befriendOfficial(user.id);
+    if (!user.email_verified_at) {
+      await require('../utils/officialFriend').befriendOfficial(user.id);
+      await befriendInviters(user.id); // 登録の時に使った招待コードの持ち主と友だちになる
+    }
     await db.run('UPDATE users SET email_verified_at = CURRENT_TIMESTAMP WHERE id = ?', [user.id]);
+    const banned = await bannedBody(user.id);
+    if (banned) return res.status(403).json(banned);
     res.json(await finishLogin({ ...user, email_verified_at: true }, {}, reqMeta(req)));
   } catch (e) {
     sendServerError(res, e, 'verify-email');
@@ -714,6 +779,8 @@ router.post('/login', loginLimiter, async (req, res) => {
     return res.status(403).json({ needsVerification: true, username: user.username, error: 'メールアドレスの認証が済んでいません。届いたコードを入力してください' });
   }
 
+  const banned = await bannedBody(user.id);
+  if (banned) return res.status(403).json(banned);
   res.json(await finishLogin(user, {}, reqMeta(req)));
 });
 
@@ -741,6 +808,8 @@ router.post('/login/2fa', loginLimiter, async (req, res) => {
       return res.status(401).json({ error: 'コードが正しくありません' });
     }
     twoFaOk(user.id);
+    const banned = await bannedBody(user.id);
+    if (banned) return res.status(403).json(banned);
     res.json(await sessionResponse(user, {}, reqMeta(req)));
   } catch (e) {
     sendServerError(res, e, 'login-2fa');
@@ -893,7 +962,7 @@ router.post('/reset-password', loginLimiter, async (req, res) => {
 // body: { idToken } (Google Sign-In から取得したIDトークン)
 // IDトークンを検証してログイン/自動登録まで行う共通処理。{ status, body } を返す。
 // expectedNonce がある場合(アプリのシステムブラウザ経由)は、トークンのnonceも一致を確認する。
-async function googleLoginFromIdToken(idToken, expectedNonce, meta) {
+async function googleLoginFromIdToken(idToken, expectedNonce, meta, inviteCode) {
   try {
     // Google IDトークンの署名・発行者・有効期限・audience(このアプリ向けに
     // 発行されたものか)をすべてGoogleの公開鍵で検証する。
@@ -917,6 +986,14 @@ async function googleLoginFromIdToken(idToken, expectedNonce, meta) {
     if (!user) {
       // guest_ / deleted_ は内部で使う名前。Google Workspaceなら作れるアドレスなので、登録と同じく断る
       if (/^(guest|deleted)_/i.test(email)) return { status: 401, body: { error: 'Google認証に失敗しました' } };
+      // 初めての人は招待コードが必要(以前はGoogleアカウントさえあれば誰でもアカウントができた)
+      const inv = await checkSignupInvite(inviteCode);
+      if (inv.error) {
+        const body = inv.status === 403
+          ? { ...NEED_INVITE, error: '新しく始めるには招待コードが必要です。「新規登録」で招待コードを入れてから、Googleで登録してください' }
+          : inv.error;
+        return { status: inv.status, body };
+      }
       // 初回ログイン：ユーザーを自動作成
       const userId = uuidv4();
       const userIdCode = await uniqueUserIdCode();
@@ -924,7 +1001,15 @@ async function googleLoginFromIdToken(idToken, expectedNonce, meta) {
         'INSERT INTO users (id, user_id, username, password_hash, display_name, profile_pic, email_verified_at, real_name) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)',
         [userId, userIdCode, email, '', name || email, picture || '', googleReal]
       );
+      if (inv.found) {
+        const { claimInvite, INVALID } = require('../utils/inviteCore');
+        if (!(await claimInvite(inv.found.inv, userId))) {
+          await db.run('DELETE FROM users WHERE id = ?', [userId]);
+          return { status: 404, body: INVALID };
+        }
+      }
       await require('../utils/officialFriend').befriendOfficial(userId);
+      if (inv.found) await befriendInviters(userId);
       user = { id: userId, user_id: userIdCode, username: email, display_name: name || email, profile_pic: picture || '' };
     } else {
       // 既存ユーザー：プロフィール写真を更新。ただし自分で設定した画像は上書きしない
@@ -957,6 +1042,8 @@ async function googleLoginFromIdToken(idToken, expectedNonce, meta) {
         await db.run('UPDATE users SET email_verified_at = CURRENT_TIMESTAMP WHERE id = ?', [user.id]);
       }
     }
+    const banned = await bannedBody(user.id);
+    if (banned) return { status: 403, body: banned };
     return { status: 200, body: await finishLogin(user, { profilePic: user.profile_pic }, meta) };
   } catch (e) {
     // verifyIdTokenは署名不正・期限切れ・audience不一致などで例外を投げる。
@@ -968,9 +1055,9 @@ async function googleLoginFromIdToken(idToken, expectedNonce, meta) {
 }
 
 router.post('/google', loginLimiter, async (req, res) => {
-  const { idToken } = req.body;
+  const { idToken, inviteCode } = req.body;
   if (!idToken) return res.status(400).json({ error: 'idToken required' });
-  const r = await googleLoginFromIdToken(idToken, null, reqMeta(req));
+  const r = await googleLoginFromIdToken(idToken, null, reqMeta(req), inviteCode);
   res.status(r.status).json(r.body);
 });
 
@@ -1009,7 +1096,9 @@ router.post('/google/app-start', loginLimiter, (req, res) => {
   // 確認番号: アプリの画面とブラウザの画面の両方に出して、同じか見比べてもらう。
   // 他人が始めたログインのURLを踏まされた人は、アプリ側の番号を見ていないので気づける
   const code = String(crypto.randomInt(1000, 10000));
-  googleAppPending.set(state, { nonce, ts: Date.now(), result: null, pollKey, code });
+  // 新規登録の時の招待コード(アプリ側で入れた物)。ブラウザ側は知らなくてよいので、ここで預かっておく
+  const ic = req.body && typeof req.body.inviteCode === 'string' ? req.body.inviteCode.slice(0, 40) : null;
+  googleAppPending.set(state, { nonce, ts: Date.now(), result: null, pollKey, code, inviteCode: ic });
   const redirectUri = publicBase(req) + '/google-callback.html';
   const q = new URLSearchParams({
     client_id: GOOGLE_CLIENT_ID,
@@ -1046,7 +1135,7 @@ router.post('/google/app-relay', loginLimiter, async (req, res) => {
     if (pend.tries >= 3) { googleAppPending.delete(state); return res.status(400).json({ error: '確認番号が違います。アプリからやり直してください', code: 'CODE_EXPIRED' }); }
     return res.status(400).json({ error: '確認番号が違います。アプリに出ている番号を入力してください', code: 'BAD_CODE' });
   }
-  const r = await googleLoginFromIdToken(idToken, pend.nonce, reqMeta(req));
+  const r = await googleLoginFromIdToken(idToken, pend.nonce, reqMeta(req), pend.inviteCode);
   pend.result = r;
   res.status(r.status === 200 ? 200 : r.status).json(r.status === 200 ? { ok: true } : r.body);
 });

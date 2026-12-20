@@ -47,7 +47,7 @@ async function device(u) {
 before(async () => { S = await startServer({ RATCHET_ENABLED: 'on', DEVICE_APPROVAL: 'off' }); });
 after(() => S.stop());
 async function people() {
-  const a = await S.user('ra' + (++seq), '10.20.' + seq + '.1'), b = await S.user('rb' + seq, '10.20.' + seq + '.2');
+  const a = await S.user('ra' + (++seq), '11.20.' + seq + '.1'), b = await S.user('rb' + seq, '11.20.' + seq + '.2');
   await S.befriend(a, b);
   const da = await device(a), db = await device(b);
   await da.c.ensurePrekeys(); await db.c.ensurePrekeys();
@@ -117,7 +117,7 @@ test('複数の端末: 相手の全端末と自分の他の端末が読める', 
 });
 
 test('対応前の端末には移行扱いで box。一度e5で話した相手には、プリキーを隠されても box に落ちない', async () => {
-  const a = await S.user('dg' + (++seq), '10.21.1.1'), b = await S.user('dh' + seq, '10.21.1.2');
+  const a = await S.user('dg' + (++seq), '11.21.1.1'), b = await S.user('dh' + seq, '11.21.1.2');
   await S.befriend(a, b);
   const da = await device(a), db = await device(b);
   const m = await send(da, db, 'old device');
@@ -181,7 +181,7 @@ test('別表記の鍵を別の端末として扱わない', async () => {
 });
 
 test('プリキーAPI: 秘密鍵の証明が要り、他人の端末鍵には置けない。先に置く攻撃も効かない', async () => {
-  const a = await S.user('pk' + (++seq), '10.22.2.1'), b = await S.user('pl' + seq, '10.22.2.2'), m = await S.user('pm' + seq, '10.22.2.3');
+  const a = await S.user('pk' + (++seq), '11.22.2.1'), b = await S.user('pl' + seq, '11.22.2.2'), m = await S.user('pm' + seq, '11.22.2.3');
   await S.befriend(a, b); await S.befriend(m, b);
   const db = await device(b);
   // Mallory が Bob の公開鍵を自分の鍵として登録しても
@@ -213,7 +213,7 @@ test('OTK: 同時に取っても重複せず、同じ人は取り尽くせず、
   const over = await a.call('GET', '/api/ratchet/bundle/' + encodeURIComponent(db.pub));
   assert.equal(over.status, 200);
   assert.equal(over.data.otk, null, '上限を超えたらOTKなし');
-  const c = await S.user('st' + (++seq), '10.22.1.1');
+  const c = await S.user('st' + (++seq), '11.22.1.1');
   assert.equal((await c.call('GET', '/api/ratchet/bundle/' + encodeURIComponent(db.pub))).status, 404);
   void b;
   const m = await send(da, db, 'otkなし');
@@ -297,13 +297,13 @@ test('端末の鍵を作り直したら、古い鍵のセッションを使わ�
 test('承認待ちのセッションは形式を問わず送れない(平文・旧方式・編集)', async () => {
   const S2 = await startServer({ RATCHET_ENABLED: 'on' });
   try {
-    const a = await S2.user('pa' + (++seq), '10.24.1.1'), b = await S2.user('pb' + seq, '10.24.1.2');
+    const a = await S2.user('pa' + (++seq), '11.24.1.1'), b = await S2.user('pb' + seq, '11.24.1.2');
     await S2.befriend(a, b);
     await a.call('POST', '/api/friends/publickey', { publicKey: b64(core.genDH().pub) });
     const sent = await a.call('POST', '/api/messages/send', { recipientId: b.userId, content: 'before' });
     assert.equal(sent.status, 200);
-    const login = await S2.req('POST', '/api/auth/login', { ip: '10.24.1.9', body: { username: a.username, password: a.password } });
-    const thief = (m, p, body) => S2.req(m, p, { token: login.data.token, body, ip: '10.24.1.9' });
+    const login = await S2.req('POST', '/api/auth/login', { ip: '11.24.1.9', body: { username: a.username, password: a.password } });
+    const thief = (m, p, body) => S2.req(m, p, { token: login.data.token, body, ip: '11.24.1.9' });
     assert.equal((await thief('POST', '/api/friends/publickey', { publicKey: b64(core.genDH().pub) })).data.status, 'pending');
     assert.equal((await thief('POST', '/api/messages/send', { recipientId: b.userId, content: 'plain as you' })).status, 403);
     assert.equal((await thief('POST', '/api/messages/send', { recipientId: b.userId, content: 'e2:AAAA:BBBB:CCCC', encrypted: true })).status, 403);
@@ -315,7 +315,7 @@ test('承認待ちのセッションは形式を問わず送れない(平文・�
 test('サーバーの設定で有効/無効を切り替えられ、既定は無効', async () => {
   const S2 = await startServer();
   try {
-    const u = await S2.user('cf' + (++seq), '10.23.1.1');
+    const u = await S2.user('cf' + (++seq), '11.23.1.1');
     assert.equal((await u.call('GET', '/api/ratchet/config')).data.enabled, false);
   } finally { await S2.stop(); }
 });
@@ -351,7 +351,7 @@ test('履歴の書き出しと読み込み: 新しい端末で読める。パス
 });
 
 test('2台持ちでも、未対応の相手に届き続ける(自分の端末へのr で相手を対応済みにしない)', async () => {
-  const a = await S.user('tw' + (++seq), '10.25.1.1'), b = await S.user('tx' + seq, '10.25.1.2');
+  const a = await S.user('tw' + (++seq), '11.25.1.1'), b = await S.user('tx' + seq, '11.25.1.2');
   await S.befriend(a, b);
   const da = await device(a), da2 = await device(a), db = await device(b);
   await da2.c.ensurePrekeys();
@@ -426,7 +426,7 @@ test('文脈なしでは開かない。members は2人の間の文だけ', async
 });
 
 test('話し始める前に送られた未読の box は読める。話し始めた後の box は読めない', async () => {
-  const a = await S.user('bx' + (++seq), '10.26.1.1'), b = await S.user('by' + seq, '10.26.1.2');
+  const a = await S.user('bx' + (++seq), '11.26.1.1'), b = await S.user('by' + seq, '11.26.1.2');
   await S.befriend(a, b);
   const da = await device(a), db = await device(b);
   const oldMsg = await send(da, db, 'old box');

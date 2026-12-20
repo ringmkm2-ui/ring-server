@@ -17,7 +17,7 @@ const msg = (to, pk) => ({ recipientId: to.userId, content: `e3:${pk}:${'A'.repe
 
 before(async () => {
   S = await startServer();
-  A = await S.user('skp_a', '10.9.1.1'); B = await S.user('skp_b', '10.9.1.2');
+  A = await S.user('skp_a', '11.9.1.1'); B = await S.user('skp_b', '11.9.1.2');
   await S.befriend(A, B);
   A.d1 = dev();
   assert.notEqual((await A.call('POST', '/api/friends/publickey', { publicKey: A.d1.pk })).data.status, 'pending');

@@ -52,6 +52,7 @@ const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
 
 async function main() {
   await db.initDB();
+  await require('./utils/ipBlocks').reload();
 
   const app = express();
 
@@ -202,6 +203,9 @@ async function main() {
   // 操作ログ([audit] の行)と、エラーログへのユーザー・APIの付記(utils/auditLog.js)。
   // JSONの読み込みより後に置く(前に置くと、本文の読み込み中に「今のリクエスト」を見失うため)
   app.use(auditLog.middleware);
+
+  // 管理者が止めた接続元(utils/ipBlocks.js)。操作ログの後に置き、止めた事もログに残す
+  app.use(require('./utils/ipBlocks').middleware);
 
   // 「今アプリが使われている」印(utils/activity.js)。後回しでいい定期処理は、この印を見て
   // 誰も使っていない間は動かない。DBを眠らせてNeonのコンピュート時間を節約するため。
