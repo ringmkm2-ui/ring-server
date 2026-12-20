@@ -283,7 +283,7 @@ test('コードで作ったアカウントは、パスワード無しで退会�
 test('間違いのコードだけが制限に数えられる(正しいコードで大勢が登録しても止まらない)', async () => {
   const a = await S.user('Host8');
   const code = (await a.call('POST', '/api/invites', { maxUses: 10, expiresInDays: 1 })).data.invite.code;
-  const ip = '10.99.99.99';
+  const ip = '11.99.99.99';
   for (let i = 0; i < 6; i++) assert.equal((await signup({ code, ...NAMES }, ip)).status, 200, '成功は数えない ' + i);
   let limited = 0;
   for (let i = 0; i < 24; i++) {

@@ -502,12 +502,15 @@ function initWebSocketServer(server) {
 
     // 同一IPからの過剰接続をブロック
     // X-Forwarded-For の先頭はクライアントが自由に書ける値なので、それで数えると
-    // 毎回違うIPを名乗るだけで上限をすり抜けられた。Renderのプロキシが付け足した
-    // 末尾の値(Expressの trust proxy 1 と同じ位置)を使う。
-    const xff = String(req.headers['x-forwarded-for'] || '').split(',').map(v => v.trim()).filter(Boolean);
-    // Cloudflare(brochat.org)経由なら、中継サーバーではなく利用者のIPで数える(utils/clientIp.js)。
-    // 以前は中継のIPで数えていたので、大勢が1つのIP扱いになり、誰かが上限まで繋ぐと他の人が繋がらなかった
-    const clientIp = require('../utils/clientIp').resolve(xff.length ? xff[xff.length - 1] : (req.socket.remoteAddress || 'unknown'), req.headers) || 'unknown';
+    // 毎回違うIPを名乗るだけで上限をすり抜けられた。HTTPと同じ決め方(utils/clientIp.js)で、
+    // Render内部の中継(10.x)とCloudflareを飛ばした利用者のIPで数える
+    const clientIp = require('../utils/clientIp').fromHeaders(req.socket.remoteAddress || 'unknown', req.headers) || 'unknown';
+    // 管理者が止めた接続元からは繋がせない(utils/ipBlocks.js)
+    ws._clientIp = clientIp;
+    if (require('../utils/ipBlocks').isBlocked(clientIp)) {
+      try { ws.close(1008, 'blocked'); } catch (e) {}
+      return;
+    }
     const currentCount = ipConnections.get(clientIp) || 0;
     if (currentCount >= MAX_CONNECTIONS_PER_IP) {
       ws.close(1008, 'Too many connections from this IP');
@@ -1331,6 +1334,16 @@ function disconnectBanned(userId, until) {
   }
 }
 
+// 管理者が接続元を止めた時、その接続元から今つながっている物を切る
+function disconnectBlockedIps() {
+  const ipBlocks = require('../utils/ipBlocks');
+  for (const set of connections.values()) {
+    for (const ws of [...set]) {
+      if (ws._clientIp && ipBlocks.isBlocked(ws._clientIp)) { try { ws.close(1008, 'blocked'); } catch (e) {} }
+    }
+  }
+}
+
 function forgetPresenceContacts(userId) { contactCache.delete(userId); }
 
-module.exports = { cleanFpSeal, forgetPresenceContacts, initWebSocketServer, broadcastToUser, isUserOnline, onlineUsers, kickFromGroupCall, kickFromLive, listFeedLives, rejectPendingCall, disconnectBanned };
+module.exports = { cleanFpSeal, forgetPresenceContacts, initWebSocketServer, broadcastToUser, isUserOnline, onlineUsers, kickFromGroupCall, kickFromLive, listFeedLives, rejectPendingCall, disconnectBanned, disconnectBlockedIps };

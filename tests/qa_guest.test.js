@@ -140,7 +140,7 @@ test('QB11: 本体以外の入力(配列・オブジェクト・巨大)', async 
 test('QB12: 教室(同じIP)で22人のゲストが同じ日にメールを設定しようとすると、後ろの人が止まる', async () => {
   const gs = [];
   for (let i = 0; i < 22; i++) gs.push(await guest());
-  const classroomIp = '10.77.0.1';
+  const classroomIp = '11.77.0.1';
   const rs = [];
   for (const g of gs) {
     rs.push(await S.req('POST', '/api/auth/guest/upgrade/start', { token: g.token, ip: classroomIp, body: { email: `class_${rnd()}${rnd()}@example.com`, password: PW() } }));

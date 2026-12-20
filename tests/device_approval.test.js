@@ -17,7 +17,7 @@ async function prove(u, d) {
 }
 before(async () => {
   S = await startServer();
-  A = await S.user('dev_a', '10.9.0.1'); B = await S.user('dev_b', '10.9.0.2');
+  A = await S.user('dev_a', '11.9.0.1'); B = await S.user('dev_b', '11.9.0.2');
   await S.befriend(A, B);
 });
 after(async () => { await S.stop(); });
@@ -99,14 +99,14 @@ test('許可すると相手に配られ、相手へ通知が届く', async () =>
 });
 
 test('全端末ログアウトの後も、新しい鍵は承認なしで通らない。もとの鍵は戻せる', async () => {
-  const C = await S.user('dev_c', '10.9.0.3');
+  const C = await S.user('dev_c', '11.9.0.3');
   await S.befriend(C, B);
   const d1 = dev();
   await reg(C, d1);
   await C.call('POST', '/api/auth/revoke-all-sessions', {});
-  const fresh = await S.req('POST', '/api/auth/login', { ip: '10.9.0.3', body: { username: C.username, password: C.password } });
+  const fresh = await S.req('POST', '/api/auth/login', { ip: '11.9.0.3', body: { username: C.username, password: C.password } });
   assert.ok(fresh.data.token, JSON.stringify(fresh.data));
-  const call = (m, p, body) => S.req(m, p, { token: fresh.data.token, body, ip: '10.9.0.3' });
+  const call = (m, p, body) => S.req(m, p, { token: fresh.data.token, body, ip: '11.9.0.3' });
   const thief = dev();
   assert.equal((await call('POST', '/api/friends/publickey', { publicKey: thief.pk })).data.status, 'pending');
   assert.deepEqual(await keysOf(B, C), []);
@@ -117,7 +117,7 @@ test('全端末ログアウトの後も、新しい鍵は承認なしで通ら�
 test('端末を全部なくした人のために、待ち時間が過ぎれば本人の端末が開いた時に有効になる', async () => {
   const S2 = await startServer({ DEVICE_APPROVAL_WAIT_HOURS: '0.0002' }); // 約0.7秒
   try {
-    const X = await S2.user('dev_x', '10.9.1.1'), Y = await S2.user('dev_y', '10.9.1.2');
+    const X = await S2.user('dev_x', '11.9.1.1'), Y = await S2.user('dev_y', '11.9.1.2');
     await S2.befriend(X, Y);
     const k1 = dev(), k2 = dev();
     await X.call('POST', '/api/friends/publickey', { publicKey: k1.pk });
@@ -131,7 +131,7 @@ test('端末を全部なくした人のために、待ち時間が過ぎれば�
 test('DEVICE_APPROVAL=off なら従来どおり', async () => {
   const S3 = await startServer({ DEVICE_APPROVAL: 'off' });
   try {
-    const X = await S3.user('dev_z', '10.9.2.1');
+    const X = await S3.user('dev_z', '11.9.2.1');
     await X.call('POST', '/api/friends/publickey', { publicKey: dev().pk });
     assert.notEqual((await X.call('POST', '/api/friends/publickey', { publicKey: dev().pk })).data.status, 'pending');
   } finally { await S3.stop(); }

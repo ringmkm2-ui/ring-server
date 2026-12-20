@@ -385,6 +385,11 @@
 
     <!-- 登録フォーム -->
     <div id="signupSection" class="form-section">
+      <!-- 新しく始める時は招待コードが必要(メールでもGoogleでも) -->
+      <div class="form-group">
+        <input type="text" id="signupInvite" name="invite-code" maxlength="120" placeholder="招待コード" data-i18n-placeholder="invite_code_ph" required autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="next">
+        <p class="field-note" data-i18n="signup_invite_note" style="font-size:12px;opacity:.65;margin:6px 4px 0">招待してくれた人からもらったコードを入れてください</p>
+      </div>
       <div class="auth-section">
         <div id="googleSignupButton"></div>
       </div>
@@ -770,8 +775,22 @@
       }
     }
 
+    // 新規登録の欄に入れた招待コード(リンクを貼られても読める)。空なら ''
+    function signupInviteCode() {
+      const el = document.getElementById('signupInvite');
+      return el ? inviteCodeClean(el.value) : '';
+    }
+    // 招待コードが要ると言われたら、新規登録の画面のコード欄へ案内する
+    function askForInvite(msg) {
+      switchMode('signup');
+      showError(msg || '登録には招待コードが必要です');
+      const el = document.getElementById('signupInvite');
+      if (el) el.focus();
+    }
+
     async function emailSignup(e) {
       e.preventDefault();
+      if (!signupInviteCode()) { askForInvite(window.i18n ? i18n.t('invite_required', '登録には招待コードが必要です') : '登録には招待コードが必要です'); return; }
       const name = document.getElementById('signupName').value;
       const realName = document.getElementById('signupRealName').value.trim();
       if (!realName) { showError(window.i18n ? i18n.t('real_name_required', '本名を入力してください') : '本名を入力してください'); return; }
@@ -782,7 +801,7 @@
         const response = await fetch(`${API_BASE}/api/auth/register`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: email, password, displayName: name, realName })
+          body: JSON.stringify({ username: email, password, displayName: name, realName, inviteCode: signupInviteCode() })
         });
 
         const data = await response.json();
@@ -864,7 +883,7 @@
         fetch('/api/auth/google', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken })
+          body: JSON.stringify({ idToken, inviteCode: signupInviteCode() })
         })
         .then(r => r.json())
         .then(handleGoogleResult)
@@ -876,6 +895,7 @@
 
     function handleGoogleResult(data) {
       if (data.needs2fa) { showTwoFa(data.twoFaToken); return; }
+      if (data.needsInvite) { askForInvite(data.error); return; }
       if (data.token) {
         localStorage.removeItem('ring_guest');
         localStorage.setItem('ring_token', data.token);
@@ -896,7 +916,7 @@
         // state と、結果を受け取るための合言葉(pollKey)はサーバーが作る
         const r = await fetch('/api/auth/google/app-start', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({})
+          body: JSON.stringify({ inviteCode: signupInviteCode() })
         });
         const d = await r.json();
         if (!r.ok || !d.url || !d.state || !d.pollKey) { showError(d.error || 'Googleログインを開始できませんでした'); return; }
@@ -958,6 +978,8 @@
         showInvite();
         const ci = document.getElementById('inviteCode');
         if (ci) ci.value = validLinkCode.slice(0, 4) + '-' + validLinkCode.slice(4);
+        const si = document.getElementById('signupInvite'); // メールやGoogleで登録する時にも使えるように
+        if (si) si.value = validLinkCode.slice(0, 4) + '-' + validLinkCode.slice(4);
         history.replaceState(null, '', location.pathname);
         const nm = document.getElementById('inviteName');
         if (nm) nm.focus();

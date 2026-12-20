@@ -490,6 +490,14 @@ async function initDB() {
       ip TEXT
     );
 
+    -- 管理者が止めた接続元(db.postgres.js と同じ)
+    CREATE TABLE IF NOT EXISTS ip_blocks (
+      cidr TEXT PRIMARY KEY,
+      reason TEXT,
+      user_id TEXT,
+      created_ms INTEGER NOT NULL
+    );
+
     -- 全員へのお知らせ(db.postgres.js と同じ。時刻はミリ秒)
     CREATE TABLE IF NOT EXISTS announcements (
       id TEXT PRIMARY KEY,

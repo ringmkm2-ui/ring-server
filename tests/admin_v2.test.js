@@ -167,7 +167,7 @@ test('users: online フィルターと /online', async () => {
 test('users: locked フィルター。unlockで外れる', async () => {
   const v = U.carol;
   for (let i = 0; i < 25; i++) for (let j = 0; j < 2; j++) {
-    await S.req('POST', '/api/auth/login', { ip: `10.61.${i}.1`, body: { username: v.username, password: 'wrongwrong' + j } });
+    await S.req('POST', '/api/auth/login', { ip: `11.61.${i}.1`, body: { username: v.username, password: 'wrongwrong' + j } });
   }
   const f = await adm('GET', '/users?filter=locked&q=' + TAG);
   assert.equal(f.data.total, 1);
@@ -390,7 +390,7 @@ test('reports/:id/status と password: 既存の動きを保ったまま操作�
   const newPw = 'Zz9!newpassWordqq';
   assert.equal((await adm('POST', `/users/${U.carol.userId}/password`, { password: 'short' })).status, 400);
   assert.equal((await adm('POST', `/users/${U.carol.userIdCode}/password`, { password: newPw })).status, 200);
-  assert.equal((await S.req('POST', '/api/auth/login', { ip: '10.62.0.1', body: { username: U.carol.username, password: newPw } })).status, 200);
+  assert.equal((await S.req('POST', '/api/auth/login', { ip: '11.62.0.1', body: { username: U.carol.username, password: newPw } })).status, 200);
   assert.equal((await adm('POST', `/users/${U.carol.userId}/logout`)).status, 200);
   assert.equal((await S.req('GET', '/api/friends/list', { token: U.carol.token, ip: U.carol.ip })).status, 401);
 });

@@ -108,6 +108,8 @@ function writeRequestLine(ctx, res) {
   const target = m.target || targetsOf(req);
   if (target) parts.push(`target=${fmt(target)}`);
   if (m.detail) parts.push(`detail=${fmt(m.detail)}`);
+  // 接続元(utils/clientIp.js が決めた利用者のIP)。不正な登録やログインの失敗を、後からIPで止められるように
+  if (req.ip) parts.push(`ip=${fmt(req.ip)}`);
   parts.push(`status=${res.statusCode}`);
   parts.push(`result=${fmt(m.result || (failed ? 'fail' : 'ok'))}`);
   const err = m.err || (failed ? ctx.respError : '');
