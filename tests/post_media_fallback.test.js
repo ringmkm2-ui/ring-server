@@ -49,7 +49,8 @@ test('ドライブの画像は、どのホストで投稿しても見る人の�
       assert.equal(r.data.post.mediaUrl, '/m/p/abcdefghij123');
     }
     await u.call('POST', '/api/posts', { mediaUrl: cld, mediaType: 'image' });
-    const urls = (await u.call('GET', '/api/posts')).data.map(p => p.mediaUrl).sort();
+    // PostgreSQL のテストは同じDBを他のテストと共有するので、自分の投稿だけを見る
+    const urls = (await u.call('GET', '/api/posts')).data.filter(p => p.authorId === u.userId).map(p => p.mediaUrl).sort();
     assert.deepEqual(urls, ['/m/p/abcdefghij123', '/m/p/abcdefghij123', cld]);
   } finally { S.stop(); }
 });
