@@ -530,6 +530,7 @@
       '@media (prefers-reduced-motion:reduce){.bstp .bstp-sh,.bstp .bstp-bd,.bstp-pvc{transition:none!important;animation:none!important}}' +
       '.bstp-grip{width:36px;height:4px;border-radius:2px;background:var(--line);margin:0 auto 8px;flex:none}' +
       '.bstp-tabs{display:flex;gap:6px;padding:0 14px 8px;flex:none}' +
+      '.bstp-mt{flex:1;text-align:center;font-size:16px;font-weight:700;padding:2px 0 4px}' +
       '.bstp-tab{flex:1;min-width:0;min-height:38px;border:0;border-radius:10px;background:var(--fld);color:var(--sub);font:inherit;font-size:13px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;padding:0 6px;white-space:nowrap}' +
       '.bstp-tab span{overflow:hidden;text-overflow:ellipsis}' +
       '.bstp-tab svg{width:16px;height:16px;flex:none}' +
@@ -584,10 +585,16 @@
     const tabs = document.createElement('div'); tabs.className = 'bstp-tabs'; tabs.setAttribute('role', 'tablist');
     const g = document.createElement('div'); g.className = 'bstp-g';
 
+    // manage: ホーム画面から開いた時。送らずに、マイスタンプを作る・直すだけ
+    const manage = !!o.manage;
     let tab = 'std';
     try { const t = localStorage.getItem(TAB_KEY); if (t === 'mine' || t === 'recent') tab = t; } catch (e) {}
+    if (manage) tab = 'mine';
     const tabBtns = {};
-    [['recent', ICON_RECENT, tr('stamp_tab_recent', '最近')], ['std', ICON_STD, tr('stamp_tab_std', 'いつもの')], ['mine', ICON_MINE, tr('stamp_tab_mine', 'マイスタンプ')]].forEach(([k, ic, t]) => {
+    if (manage) {
+      const hd = document.createElement('div'); hd.className = 'bstp-mt'; hd.textContent = tr('stamp_tab_mine', 'マイスタンプ');
+      tabs.appendChild(hd);
+    } else [['recent', ICON_RECENT, tr('stamp_tab_recent', '最近')], ['std', ICON_STD, tr('stamp_tab_std', 'いつもの')], ['mine', ICON_MINE, tr('stamp_tab_mine', 'マイスタンプ')]].forEach(([k, ic, t]) => {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'bstp-tab';
       b.innerHTML = ic + '<span>' + esc(t) + '</span>';
       b.setAttribute('role', 'tab');
@@ -636,14 +643,15 @@
       const b = document.createElement('button'); b.type = 'button'; b.className = 'bstp-b';
       b.setAttribute('aria-label', label(id));
       b.innerHTML = svgMarkup(id, 96);
-      b.addEventListener('click', () => { if (pvId === id) pick(id); else showPreview(id, b); });
+      if (manage) b.addEventListener('click', () => edit(id));
+      else b.addEventListener('click', () => { if (pvId === id) pick(id); else showPreview(id, b); });
       return b;
     }
     function edit(id, photo) {
       hidePreview();
       openEditor({
         id, photo,
-        onSaved: () => render(),
+        onSaved: () => { render(); try { if (o.onChange) o.onChange(); } catch (e) {} },
         onSend: o.onPick ? nid => pick(nid) : null,
       });
     }
@@ -675,6 +683,7 @@
       mine.forEach(id => {
         const c = document.createElement('div'); c.className = 'bstp-c';
         c.appendChild(stampBtn(id));
+        if (manage) { g.appendChild(c); return; } // 押すとそのまま直せるので鉛筆は出さない
         const e = document.createElement('button'); e.type = 'button'; e.className = 'bstp-ed';
         e.innerHTML = PENCIL; e.setAttribute('aria-label', tr('stamp_edit', '編集'));
         e.addEventListener('click', ev => { ev.stopPropagation(); edit(id); });

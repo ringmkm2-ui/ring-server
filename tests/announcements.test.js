@@ -128,8 +128,11 @@ test('sendAt なし = すぐ送る。latest で読めて、改行がそのまま
   );
   assert.ok(l.data.announcement.sentAt);
   assert.equal(l.data.announcement.pushTitle, undefined); // アプリにはポップアップ用の分だけ
-  const audit = await adm('GET', '/audit?limit=50');
-  const acts = audit.data.entries.filter(e => e.targetId === sentId).map(e => e.action);
+  const acts = await waitFor(async () => {
+    const audit = await adm('GET', '/audit?limit=50');
+    const xs = audit.data.entries.filter(e => e.targetId === sentId).map(e => e.action);
+    return xs.includes('announcement.sent') ? xs : null;
+  }) || [];
   assert.ok(acts.includes('announcement.create'), acts.join(','));
   assert.ok(acts.includes('announcement.sent'), acts.join(','));
 });
