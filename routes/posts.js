@@ -38,6 +38,14 @@ function driveIdOf(url) {
   return okHost ? m[2] : null;
 }
 
+// ドライブに置いたものは /m/p/<id> だけを返し、見ている人が開いているホストから読ませる。
+// 保存してあるのは投稿した人のホスト(brochat.org / onrender.com)付きのURLで、別のホストで見ている人には
+// CSPとCross-Origin-Resource-Policyで止められて画像も動画も出なかった。
+function viewerMediaUrl(url) {
+  const id = driveIdOf(url);
+  return id ? '/m/p/' + id : url;
+}
+
 // 投稿者情報を付与して返すための共通SELECT。JOINで都度取得すると
 // N+1になるため、一覧取得時は一括JOINする。
 async function attachAuthorAndStats(posts, myUserId) {
@@ -90,7 +98,7 @@ async function attachAuthorAndStats(posts, myUserId) {
       authorName: author?.display_name || '不明なユーザー',
       authorPic: author?.profile_pic || null,
       text: p.text,
-      mediaUrl: p.media_url,
+      mediaUrl: viewerMediaUrl(p.media_url),
       mediaType: p.media_type,
       createdAt: p.created_at,
       editedAt: p.edited_at,
