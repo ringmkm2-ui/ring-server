@@ -1108,7 +1108,7 @@ window.ensureGroupCrypto = (function () {
       </section>
     </main>
   </div>
-  <div class="version-badge">Bro Chat v2.3.2</div>
+  <div class="version-badge">Bro Chat v2.3.3</div>
 </div>
 <!-- 全画面で重ねる視聴ページ/チャンネルページ。変形(transform)やぼかしを持つ親の中に置くと
      position:fixed が親の枠に閉じ込められ、下のタブバーも上に出てしまうので、bodyの直下に置く -->
@@ -5334,7 +5334,7 @@ function postMaxBytes() { return window.cloudinaryE2EUploader ? cloudinaryE2EUpl
 function postTooLarge(kind) {
   alert(i18n.t(kind === 'video' ? 'media_type_video' : 'media_type_image') + i18n.t('err_media_too_large_template').replace('{limit}', Math.round(postMaxBytes() / 1048576)));
 }
-function uploadPostToDrive(file, onProgress) {
+function uploadPostToDrive(file, onProgress, kind) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.upload.addEventListener('progress', ev => { if (ev.lengthComputable && onProgress) onProgress(Math.min(99, Math.round(ev.loaded / ev.total * 100))); });
@@ -5348,7 +5348,7 @@ function uploadPostToDrive(file, onProgress) {
     xhr.setRequestHeader('Authorization', 'Bearer ' + (localStorage.getItem('ring_token') || ''));
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-Scope', 'brochat/posts/' + myUserId);
-    xhr.setRequestHeader('X-Content-Type', (file.type || (/\.mov$/i.test(file.name || '') ? 'video/quicktime' : 'video/mp4')).toLowerCase());
+    xhr.setRequestHeader('X-Content-Type', (file.type || (kind === 'image' ? 'image/jpeg' : /\.mov$/i.test(file.name || '') ? 'video/quicktime' : 'video/mp4')).toLowerCase());
     xhr.send(file);
   });
 }
@@ -5485,6 +5485,20 @@ async function uploadToCloudinaryChunked(file, resourceType, folder, onProgress)
   return last.secure_url;
 }
 
+// 投稿の写真・動画の置き場所を選ぶ。ふだんはCloudinary、100MBを超える動画はGoogleドライブ。
+// Cloudinaryが受け付けない時(APIキーが無効・無料枠切れなど)も、ドライブにつながっていればそちらに置いて投稿を止めない。
+async function uploadPostMedia(file, kind, onProgress) {
+  if (file.size > POST_CLD_MAX) return uploadPostToDrive(file, onProgress, kind);
+  try {
+    return await uploadToCloudinaryChunked(file, kind, 'brochat/posts', onProgress);
+  } catch (e) {
+    console.warn('[postSubmit] cloudinary failed:', e && e.message);
+    const drive = window.cloudinaryE2EUploader ? await cloudinaryE2EUploader.driveEnabled().catch(() => false) : false;
+    if (!drive) throw e;
+    return uploadPostToDrive(file, onProgress, kind);
+  }
+}
+
 document.getElementById('postSubmitBtn').onclick = async () => {
   const textInput = document.getElementById('postTextInput');
   const text = textInput.value.trim();
@@ -5509,16 +5523,13 @@ document.getElementById('postSubmitBtn').onclick = async () => {
         console.log('[postSubmit] Starting media upload:', { size: mediaFile.size, type: resourceType });
 
         const prog = (pct) => { submitBtn.textContent = i18n.t('post_btn') + `...${pct}%`; };
-        // 100MBを超える動画はCloudinaryに入らないので、Googleドライブに置く
-        const cloudinaryUrl = mediaFile.size > POST_CLD_MAX
-          ? await uploadPostToDrive(mediaFile, prog)
-          : await uploadToCloudinaryChunked(mediaFile, resourceType, 'brochat/posts', prog);
+        const uploadedUrl = await uploadPostMedia(mediaFile, resourceType, prog);
 
-        body.mediaUrl = cloudinaryUrl;
+        body.mediaUrl = uploadedUrl;
         body.mediaType = pendingPostMedia.type;
         if (pendingPostMedia.type === 'video' && pendingPostMedia.durationSec) body.durationSec = pendingPostMedia.durationSec;
         body.encrypted = false;
-        console.log('[postSubmit] Upload complete:', cloudinaryUrl);
+        console.log('[postSubmit] Upload complete:', uploadedUrl);
       } catch (e) {
         console.error('[postSubmit] Media upload error:', e);
         alert(i18n.t('err_media_upload_failed') + e.message);
