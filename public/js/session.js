@@ -97,6 +97,42 @@
     clearInterval(window.__bcBanT);
     window.__bcBanT = setInterval(tick, 30000);
   };
+  // 新しいアカウントの承認待ち(管理者が承認するまで使えない)。画面全体を覆い、承認されたら読み込み直す
+  window.bcShowPending = function () {
+    if (document.getElementById('bcPendOv')) return;
+    if (!document.body) { document.addEventListener('DOMContentLoaded', window.bcShowPending); return; }
+    var ov = document.createElement('div');
+    ov.id = 'bcPendOv';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#0b0d12;color:#e5e7eb;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:32px;text-align:center;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif';
+    ov.innerHTML = '<svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>' +
+      '<div style="font-size:20px;font-weight:700">承認待ち</div>' +
+      '<div style="font-size:14px;color:#9ca3af;line-height:1.7">登録を受け付けました。<br>管理者が承認すると使えるようになります。</div>' +
+      '<div style="font-size:12px;color:#6b7280;line-height:1.6">Your account is waiting for approval.<br>You can use Bro Chat once an admin approves it.</div>' +
+      '<button id="bcPendCheck" type="button" style="margin-top:12px;padding:12px 20px;border-radius:12px;border:0;background:#f3f4f6;color:#111827;font-size:15px;font-weight:700;cursor:pointer">承認されたか確かめる</button>' +
+      '<div id="bcPendMsg" style="font-size:12px;color:#9ca3af;min-height:16px"></div>' +
+      '<button id="bcPendLogout" type="button" style="margin-top:20px;background:none;border:0;color:#6b7280;font-size:12px;text-decoration:underline;cursor:pointer">ログアウト</button>';
+    document.body.appendChild(ov);
+    var msg = ov.querySelector('#bcPendMsg');
+    var check = function (manual) {
+      origFetch.call(window, '/api/auth/approval-status', { headers: { Authorization: 'Bearer ' + (localStorage.getItem('ring_token') || '') } })
+        .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
+        .then(function (x) {
+          if (x.ok && x.j && x.j.status === 'approved') { clearInterval(window.__bcPendT); location.reload(); return; }
+          // 断られた(トークンが失効した)らログイン画面へ。そこで理由が出る
+          if (x.status === 401) { clearInterval(window.__bcPendT); window.bcForceLogout(); return; }
+          if (manual) msg.textContent = 'まだ承認されていません';
+        })
+        .catch(function () { if (manual) msg.textContent = '通信できませんでした'; });
+    };
+    ov.querySelector('#bcPendCheck').onclick = function () { msg.textContent = ''; check(true); };
+    ov.querySelector('#bcPendLogout').onclick = function () {
+      origFetch.call(window, '/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + (localStorage.getItem('ring_token') || '') } })
+        .catch(function () {}).then(function () { window.bcForceLogout(); });
+    };
+    clearInterval(window.__bcPendT);
+    window.__bcPendT = setInterval(function () { if (!document.hidden) check(false); }, 30000);
+  };
+
   // 前回停止を受けていて、まだ期間中ならすぐ出す(オフラインでも)
   try {
     var savedBan = Number(localStorage.getItem('bc_banned_until') || 0);
@@ -125,6 +161,7 @@
         if (res && res.status === 403) {
           res.clone().json().then(function (j) {
             if (j && j.banned) window.bcShowBanned(j.bannedUntil);
+            else if (j && j.pending) window.bcShowPending();
           }).catch(function () {});
         }
         if (res && res.status === 401) {
@@ -143,6 +180,10 @@
   window.bcHandleWsAuth = function (data) {
     if (data && data.type === 'banned') {
       window.bcShowBanned(data.bannedUntil);
+      return true;
+    }
+    if (data && data.type === 'approval_pending') {
+      window.bcShowPending();
       return true;
     }
     if (data && (data.type === 'session_revoked' || data.type === 'auth_error')) {

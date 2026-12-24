@@ -15,7 +15,7 @@
     const nav = $('nav'), host = $('views');
     BC.viewOrder.forEach(id => {
       const v = BC.views[id];
-      const badge = v.badge ? h('span', { class: 'badge', id: 'repBadge', hidden: true }) : null;
+      const badge = v.badge ? h('span', { class: 'badge', id: v.badgeId || 'repBadge', hidden: true }) : null;
       const b = h('button', { class: 'nav-item', type: 'button', title: v.label, 'data-view': id, onclick: () => BC.go(id) },
         icon(v.icon, 18), h('span', { class: 'nav-label' }, v.label), badge);
       navBtns[id] = b; nav.appendChild(b);
@@ -26,7 +26,7 @@
 
   BC.go = (id, opts) => {
     let v = BC.views[id];
-    if (!v || (v.v2only && !BC.S.v2)) { id = 'dashboard'; v = BC.views[id]; }
+    if (!v || (v.v2only && !BC.S.v2) || (v.v4only && !BC.S.v4)) { id = 'dashboard'; v = BC.views[id]; }
     if (active && active !== v && active.host) active.host.hidden = true;
     active = v; v.host.hidden = false;
     Object.keys(navBtns).forEach(k => { if (k === id) navBtns[k].setAttribute('aria-current', 'page'); else navBtns[k].removeAttribute('aria-current'); });
@@ -44,12 +44,18 @@
     b.hidden = !(n > 0);
     navBtns.reports.setAttribute('aria-label', '報告' + (n > 0 ? ' 未対応 ' + n + ' 件' : ''));
   }
+  function setPendBadge(n) {
+    const b = $('pendBadge'); if (!b) return;
+    b.textContent = n > 99 ? '99+' : String(n);
+    b.hidden = !(n > 0);
+    navBtns.pending.setAttribute('aria-label', '承認待ち' + (n > 0 ? ' ' + n + ' 人' : ''));
+  }
   function applyServerMode(v2) {
     const changed = BC.S.v2 !== v2;
     BC.S.v2 = v2;
     $('bannerOld').hidden = v2;
-    BC.viewOrder.forEach(id => { const v = BC.views[id]; if (v.v2only) navBtns[id].hidden = !v2; });
-    if (changed && active && active.v2only && !v2) BC.go('dashboard');
+    BC.viewOrder.forEach(id => { const v = BC.views[id]; if (v.v2only) navBtns[id].hidden = !v2; if (v.v4only) navBtns[id].hidden = !BC.S.v4; });
+    if (active && ((changed && active.v2only && !v2) || (active.v4only && !BC.S.v4))) BC.go('dashboard');
     paintServer();
   }
   function paintServer() {
@@ -61,8 +67,10 @@
   async function onStats(s) {
     BC.S.stats = s;
     BC.S.v3 = Number(s.adminApi) >= 3; // アカウント削除が使えるサーバーか
+    BC.S.v4 = Number(s.adminApi) >= 4; // 新規アカウントの承認が使えるサーバーか
     applyServerMode(Number(s.adminApi) >= 2);
     paintServer();
+    setPendBadge(BC.S.v4 ? Number(s.pendingUsers) || 0 : 0);
     if (BC.S.v2) setBadge(Number(s.openReports) || 0);
     else {
       try { const r = await BC.api('GET', '/api/admin/reports?status=open', null, { quiet: true }); setBadge((r.reports || []).length); } catch (e) {}
@@ -90,7 +98,7 @@
       if (active === v) v.refresh(true); else v.invalidate();
     });
   }
-  BC.afterUserChange = () => { refreshStats().catch(() => {}); touch(['users', 'online']); BC.views.audit.invalidate(); if (active === BC.views.audit) active.refresh(true); };
+  BC.afterUserChange = () => { refreshStats().catch(() => {}); touch(['users', 'online', 'pending']); BC.views.audit.invalidate(); if (active === BC.views.audit) active.refresh(true); };
   BC.afterReportChange = () => { refreshStats().catch(() => {}); BC.refreshOpenUser(); };
   BC.afterPostChange = () => { refreshStats().catch(() => {}); BC.views.audit.invalidate(); };
 
@@ -203,7 +211,7 @@
     } catch (e) {}
   }
   function leave(msg) {
-    BC.S.connected = false; BC.S.stats = null; BC.S.v2 = false;
+    BC.S.connected = false; BC.S.stats = null; BC.S.v2 = false; BC.S.v4 = false;
     clearInterval(pollTimer); resetDown();
     BC.closeUser();
     BC.cfg.key = ''; $('key').value = '';

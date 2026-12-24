@@ -70,6 +70,7 @@
         { k: 'newUsers7d', label: '新規 7日' },
       ]],
       ['要対応', [
+        { k: 'pendingUsers', label: '承認待ち', go: 'pending', tone: n => n > 0 ? 'warn' : null },
         { k: 'openReports', label: '未対応の報告', go: 'reports', tone: n => n > 0 ? 'warn' : null },
         { k: 'bannedUsers', label: '停止中', go: 'users', opts: { filter: 'banned' }, tone: n => n > 0 ? 'danger' : null },
       ]],
@@ -104,7 +105,8 @@
           const val = raw == null ? '-' : it.f ? it.f(raw) : fmt.num(raw);
           const tone = raw != null && it.tone ? it.tone(raw) : null;
           const inner = [h('span', { class: 'card-label' }, it.label), h('span', { class: 'card-val' + (tone ? ' ' + tone : '') }, val)];
-          const target = it.go && BC.views[it.go] && !(BC.views[it.go].v2only && !BC.S.v2) ? it.go : null;
+          const gv = it.go && BC.views[it.go];
+          const target = gv && !(gv.v2only && !BC.S.v2) && !(gv.v4only && !BC.S.v4) ? it.go : null;
           return target
             ? h('button', { class: 'card link-card', type: 'button', onclick: () => BC.go(target, it.opts) }, inner, h('span', { class: 'card-go' }, icon('right', 14)))
             : h('div', { class: 'card' }, inner);
@@ -171,6 +173,8 @@
     }
     function stateTags(u) {
       const t = [];
+      if (u.approval === 'pending') t.push(tag('承認待ち', 'warn'));
+      if (u.approval === 'rejected') t.push(tag('拒否済み', 'danger'));
       if (u.online) t.push(tag('オンライン', 'ok'));
       if (u.banned) t.push(tag('停止中 ' + fmt.until(u.bannedUntil), 'danger', u.banReason || ''));
       if (u.locked) t.push(tag('ロック中', 'warn'));
@@ -379,9 +383,10 @@
   const ACTIONS = {
     'user.ban': ['BAN', 'danger'], 'user.unban': ['BAN解除', 'ok'], 'user.logout': ['全端末ログアウト', 'info'],
     'user.unlock': ['ロック解除', 'info'], 'user.password': ['パスワード再設定', 'warn'], 'user.session_revoke': ['セッション失効', 'info'],
-    'user.delete': ['アカウント削除', 'danger'], 'post.delete': ['投稿削除', 'danger'], 'post.restore': ['投稿復元', 'ok'], 'report.status': ['報告の状態', 'mute'],
+    'user.delete': ['アカウント削除', 'danger'], 'user.approve': ['登録を承認', 'ok'], 'user.reject': ['登録を拒否', 'danger'],
+    'ip.block': ['接続元を停止', 'danger'], 'ip.unblock': ['接続元の停止を解除', 'ok'], 'post.delete': ['投稿削除', 'danger'], 'post.restore': ['投稿復元', 'ok'], 'report.status': ['報告の状態', 'mute'],
   };
-  const TARGETS = { user: 'ユーザー', post: '投稿', report: '報告' };
+  const TARGETS = { user: 'ユーザー', post: '投稿', report: '報告', ip: '接続元' };
   function auditView() {
     const st = { offset: 0, limit: 50 };
     let seq = 0, loaded = false;
@@ -426,8 +431,103 @@
     return { id: 'audit', label: '操作ログ', icon: 'audit', el: root, v2only: true, activate() { if (!loaded) load(); }, refresh(s) { return load(s); }, invalidate() { loaded = false; } };
   }
 
-  [dashboardView, usersView, onlineView, reportsView, postsView, auditView].forEach(f => { const v = f(); BC.views[v.id] = v; });
-  BC.viewOrder = ['dashboard', 'users', 'online', 'reports', 'posts', 'audit'];
+  /* =====================================================================
+     承認待ち(新しく登録したアカウント)
+     ===================================================================== */
+  // 内部のアドレス(10.x など)は止めると全員が使えなくなるので、止める選択肢を出さない
+  const INTERNAL_IP = /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.|::1$|f[cd]|fe[89ab])/i;
+  // 承認する。断っていた人を承認し直す時も同じ
+  BC.approveUser = (u, btn) => BC.confirm({
+    title: u.approval === 'rejected' ? '拒否した登録を承認し直す' : '登録を承認する',
+    message: (u.displayName || u.username) + ' が Bro Chat を使えるようになる。招待した人とは友だちになる。',
+    okText: '承認する',
+  }).then(ok => ok && runOp(btn, () => BC.api('POST', '/api/admin/users/' + encodeURIComponent(u.id) + '/approve'), '承認した'));
+  // 拒否する。登録した時の接続元も止めるかを選べる
+  BC.rejectUser = async (u, btn) => {
+    const canBlock = !!(u.signupIp && !INTERNAL_IP.test(u.signupIp));
+    const r = await BC.openDialog('sm', api => {
+      const cb = h('input', { type: 'checkbox' });
+      cb.checked = canBlock;
+      const ok = h('button', { class: 'btn danger', type: 'button', onclick: () => api.done({ blockIp: canBlock && cb.checked }) }, '拒否する');
+      const cancel = h('button', { class: 'btn', type: 'button', onclick: () => api.done(null) }, 'やめる');
+      api.focus = () => cancel.focus();
+      return h('div', { class: 'dlg-body', role: 'alertdialog', 'aria-label': '登録を拒否する' },
+        h('h3', null, '登録を拒否する'),
+        h('p', { class: 'dlg-msg' }, (u.displayName || u.username) + ' はログインできなくなり、同じメールで登録し直すこともできない。あとから承認し直すことはできる。'),
+        canBlock ? h('label', { class: 'chk' }, cb, h('span', null, '登録した時の接続元 ' + u.signupIp + ' も止める')) : null,
+        canBlock ? h('p', { class: 'dlg-detail' }, '同じ回線の他の人も使えなくなることがある。') : null,
+        h('div', { class: 'dlg-actions' }, cancel, ok));
+    });
+    if (!r) return;
+    runOp(btn, async () => {
+      const d = await BC.api('POST', '/api/admin/users/' + encodeURIComponent(u.id) + '/reject', { blockIp: r.blockIp });
+      if (d && d.ipBlock && d.ipBlock.error) toast('接続元は止められなかった: ' + d.ipBlock.error, 'err');
+    }, r.blockIp ? '拒否して接続元も止めた' : '拒否した');
+  };
+
+  function pendingView() {
+    const st = { status: 'pending' };
+    let seq = 0, loaded = false;
+    const root = h('div', { class: 'view' });
+    const statusSeg = BC.seg([['pending', '承認待ち'], ['rejected', '拒否した']], 'pending', v => { st.status = v; loaded = false; load(); }, '状態');
+    const count = h('span', { class: 'muted' });
+    const body = h('div', { class: 'scroll' });
+    root.append(tools(statusSeg.el, h('span', { class: 'muted' }, '新しく登録した人は、ここで承認するまで使えない'), h('span', { class: 'grow' }), count), body);
+
+    function kind(u) {
+      if (u.guest) return tag('招待コードのみ', 'mute', 'メールもパスワードも無いアカウント');
+      if (u.googleOnly) return tag('Google', 'mute', 'Googleで登録');
+      return u.emailVerified ? tag('メール確認済み', 'ok') : tag('メール未確認', 'warn');
+    }
+    function inviteCell(u) {
+      const list = u.invites || [];
+      if (!list.length) return h('span', { class: 'muted' }, 'なし');
+      return h('div', { class: 'utext' }, list.map(x => h('span', null,
+        x.inviter ? h('button', { class: 'link', type: 'button', onclick: e => { e.stopPropagation(); BC.openUser(x.inviter.id, x.inviter); } }, x.inviter.displayName || x.inviter.userId) : h('span', { class: 'muted' }, '(削除済み)'),
+        h('span', { class: 'muted mono' }, ' ' + x.code))));
+    }
+    function render(list) {
+      count.textContent = fmt.num(list.length) + ' 人';
+      clear(body);
+      if (!list.length) { body.appendChild(BC.empty('check', st.status === 'pending' ? '承認待ちの人はいない' : '拒否した人はいない')); return; }
+      body.appendChild(h('table', { class: 'tbl' },
+        h('thead', null, h('tr', null, h('th', null, 'ユーザー'), h('th', null, '本名'), h('th', null, '種類'), h('th', null, '招待した人'), h('th', null, '登録'), h('th', null, '接続元'), h('th', { class: 'r' }, ''))),
+        h('tbody', null, list.map(u => {
+          const open = () => BC.openUser(u.id, u);
+          const acts = h('div', { class: 'ops', onclick: e => e.stopPropagation() });
+          const mkb = (ic, text, cls, fn) => { const b = h('button', { class: 'btn sm ' + cls, type: 'button' }, icon(ic, 14), text); b.addEventListener('click', e => { e.stopPropagation(); fn(b); }); return b; };
+          acts.appendChild(mkb('check', st.status === 'rejected' ? '承認し直す' : '承認', st.status === 'rejected' ? '' : 'primary', b => BC.approveUser(u, b)));
+          if (st.status === 'pending') acts.appendChild(mkb('ban', '拒否', 'danger-o', b => BC.rejectUser(u, b)));
+          const ips = [u.signupIp ? '登録 ' + u.signupIp : null, u.lastIp && u.lastIp !== u.signupIp ? '最後 ' + u.lastIp : null].filter(Boolean);
+          return h('tr', { class: 'row', tabindex: '0', onclick: open, onkeydown: e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); } } },
+            h('td', null, BC.userCell(u.guest ? Object.assign({}, u, { username: '' }) : u)),
+            h('td', null, u.realName || h('span', { class: 'muted' }, '-')),
+            h('td', null, h('div', { class: 'tags' }, kind(u))),
+            h('td', null, inviteCell(u)),
+            h('td', { class: 'nowrap muted', title: fmt.dt(u.createdAt) }, fmt.rel(u.createdAt)),
+            h('td', { class: 'nowrap muted mono' }, ips.length ? ips.join(' / ') : '-'),
+            h('td', { class: 'r' }, acts));
+        }))));
+    }
+    async function load(silent) {
+      const my = ++seq;
+      root.classList.add('busy');
+      if (!loaded) clear(body).appendChild(BC.skelRows(4, 4));
+      try {
+        const d = await BC.api('GET', '/api/admin/pending-users?status=' + encodeURIComponent(st.status));
+        if (my !== seq) return;
+        loaded = true; render(d.users || []);
+      } catch (e) {
+        if (my !== seq) return;
+        if (!silent || !loaded) clear(body).appendChild(errorState(e, () => load()));
+        else if (!e.network) toast(errMsg(e), 'err');
+      } finally { if (my === seq) root.classList.remove('busy'); }
+    }
+    return { id: 'pending', label: '承認待ち', icon: 'clock', el: root, v4only: true, auto: true, badge: true, badgeId: 'pendBadge', activate() { if (!loaded) load(); }, refresh(s) { return load(s); }, invalidate() { loaded = false; } };
+  }
+
+  [dashboardView, usersView, pendingView, onlineView, reportsView, postsView, auditView].forEach(f => { const v = f(); BC.views[v.id] = v; });
+  BC.viewOrder = ['dashboard', 'pending', 'users', 'online', 'reports', 'posts', 'audit'];
 
   /* =====================================================================
      ユーザー詳細ドロワー
@@ -533,11 +633,17 @@
 
     // 操作
     const mk = (ic, text, cls, fn) => { const b = h('button', { class: 'btn ' + (cls || ''), type: 'button' }, icon(ic, 15), text); b.addEventListener('click', () => fn(b)); return b; };
-    const ops = [
+    const ops = [];
+    if (BC.S.v4 && u.approval === 'pending') {
+      ops.push(mk('check', '登録を承認', 'primary', b => BC.approveUser(Object.assign({}, u, { id }), b)));
+      ops.push(mk('ban', '登録を拒否', 'danger-o', b => BC.rejectUser(Object.assign({}, u, { id }), b)));
+    } else if (BC.S.v4 && u.approval === 'rejected') {
+      ops.push(mk('check', '承認し直す', '', b => BC.approveUser(Object.assign({}, u, { id }), b)));
+    }
+    ops.push(
       mk('logout', '全端末ログアウト', '', b => BC.confirm({ title: '全端末からログアウトさせる', message: name + ' の全セッションを切る。', okText: 'ログアウトさせる', danger: true })
         .then(ok => ok && runOp(b, () => BC.api('POST', '/api/admin/users/' + encodeURIComponent(id) + '/logout'), 'ログアウトさせた'))),
-      mk('unlock', 'ロック解除', u.locked ? 'primary' : '', b => runOp(b, () => BC.api('POST', '/api/admin/users/' + encodeURIComponent(id) + '/unlock'), 'ロックを解除した')),
-    ];
+      mk('unlock', 'ロック解除', u.locked ? 'primary' : '', b => runOp(b, () => BC.api('POST', '/api/admin/users/' + encodeURIComponent(id) + '/unlock'), 'ロックを解除した')));
     if (u.banned) ops.push(mk('checkcircle', 'BAN解除', 'primary', b => BC.confirm({ title: 'BANを解除する', message: name + ' の利用停止を解く。', okText: '解除する' })
       .then(ok => ok && runOp(b, () => BC.api('POST', '/api/admin/users/' + encodeURIComponent(id) + '/unban'), 'BANを解除した'))));
     else if (v2) ops.push(mk('ban', 'BAN', 'danger-o', async b => {
@@ -573,6 +679,7 @@
       field('内部ID', u.id, u.id ? BC.copyBtn(u.id, 'コピー', true) : null),
       field('本名', u.realName),
       field('登録', u.createdAt ? fmt.dt(u.createdAt) : null),
+      field('登録した接続元', u.signupIp),
       field('最終ログイン', u.lastSeen ? fmt.dt(u.lastSeen) + ' (' + fmt.rel(u.lastSeen) + ')' : (v2 && cur.detail ? 'なし' : null)),
       field('ログイン方法', u.googleOnly === undefined ? null : (u.googleOnly ? 'Googleのみ' : 'パスワード')),
       field('メール', u.emailVerified === undefined ? null : (u.emailVerified ? '確認済み' : '未確認')),
@@ -596,7 +703,7 @@
         logout: '本人がその端末でログアウト', user_revoke: '本人が別の端末から失効', logout_all: '本人が全端末ログアウト',
         password_change: '本人がパスワード変更', password_reset: 'パスワード再設定(メール)', guest_upgrade: 'ゲストから正規アカウントに切り替え',
         google_verify: 'Googleログインでメール確認', admin_revoke: '管理者が失効', admin_logout: '管理者が全端末ログアウト',
-        admin_password: '管理者がパスワード再設定', account_delete: 'アカウント削除',
+        admin_password: '管理者がパスワード再設定', account_delete: 'アカウント削除', admin_reject: '管理者が登録を拒否',
       };
       const ses = d.sessions || [];
       body.appendChild(h('section', { class: 'sec' }, h('h4', null, 'セッション', h('span', { class: 'muted' }, ' ' + ses.length)),

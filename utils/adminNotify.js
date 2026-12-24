@@ -68,4 +68,26 @@ async function notifyAdminsOfReport(report) {
   }
 }
 
-module.exports = { adminUserIds, notifyAdminsOfReport, DEFAULT_STAFF, DEFAULT_ADMINS };
+// 新しいアカウントが承認待ちになった時。管理ツールの「承認待ち」で承認・拒否する
+// x: { displayName, realName, inviterName }
+async function notifyAdminsOfSignup(x) {
+  let ids;
+  try { ids = await adminUserIds(); } catch (e) { console.error('[adminNotify] lookup failed:', e.message); return; }
+  if (!ids.length) return;
+  const title = '新しいアカウントが承認待ちです';
+  const name = String(x.displayName || '名前なし').slice(0, 30);
+  const real = x.realName ? '(' + String(x.realName).slice(0, 30) + ')' : '';
+  const body = `${name}${real} ` + (x.inviterName ? `招待: ${String(x.inviterName).slice(0, 30)}` : '招待なし') + ' / 管理ツールで承認してください';
+  for (const uid of ids) {
+    try {
+      require('./fcm').sendMessageNotification(uid, 'Bro Chat ' + title, body, 'system', { senderId: '', chatId: 'reports' })
+        .catch(e => console.error('[adminNotify] fcm:', e.message));
+    } catch (e) {}
+    try {
+      require('./webPush').sendPushToUser(uid, { type: 'admin_report', title, body }, { ttl: 24 * 3600 })
+        .catch(e => console.error('[adminNotify] push:', e.message));
+    } catch (e) {}
+  }
+}
+
+module.exports = { adminUserIds, notifyAdminsOfReport, notifyAdminsOfSignup, DEFAULT_STAFF, DEFAULT_ADMINS };

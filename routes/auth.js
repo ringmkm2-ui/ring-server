@@ -20,6 +20,7 @@ const { validatePassword } = require('../utils/passwordPolicy');
 const secretBox = require('../utils/secretBox');
 const { createSession } = require('../utils/sessions');
 const sessionEvents = require('../utils/sessionEvents');
+const approval = require('../utils/approval');
 
 const router = express.Router();
 
@@ -122,6 +123,21 @@ async function bannedBody(userId) {
   return { error: 'このアカウントは利用停止中です', banned: true, bannedUntil: until };
 }
 
+// 承認を断ったアカウントには、新しいセッションを出さない(bannedBody と同じく、確認が通った後にだけ呼ぶ)
+async function rejectedBody(userId) {
+  if ((await approval.stateOf(userId)) !== 'rejected') return null;
+  require('../utils/auditLog').setUser(userId);
+  require('../utils/auditLog').mark({ result: 'rejected' });
+  return approval.REJECTED_BODY;
+}
+async function blockedBody(userId) {
+  return (await rejectedBody(userId)) || (await bannedBody(userId));
+}
+// 承認待ちなら、ログイン・登録の応答に印を付ける(アプリはこれを見て「承認待ち」の画面を出す)
+async function pendingExtra(userId) {
+  return (await approval.stateOf(userId)) === 'pending' ? { pending: true } : {};
+}
+
 // 新しく始める時は招待コードが必要(招待した人だけが入れるように)。
 // 環境変数 SIGNUP_REQUIRES_INVITE=0 の時だけ、コード無しの登録を許す(以前の動き)
 function signupNeedsInvite() { return process.env.SIGNUP_REQUIRES_INVITE !== '0'; }
@@ -138,21 +154,7 @@ async function checkSignupInvite(rawCode) {
   return { ok: true, found };
 }
 
-// 招待コードを使った新規登録のあと、コードの持ち主と友だちにする(登録時にコードを使った人だけ)
-async function befriendInviters(userId) {
-  const { makeFriends, notifyFriendChange } = require('../utils/inviteCore');
-  const reds = await db.all(
-    `SELECT c.owner_id AS owner_id FROM invite_redemptions r JOIN invite_codes c ON c.code = r.code
-      JOIN users u ON u.id = c.owner_id AND substr(u.username, 1, 8) != 'deleted_'
-     WHERE r.user_id = ?`,
-    [userId]
-  );
-  for (const r of reds) {
-    if (!r.owner_id || r.owner_id === userId) continue;
-    await makeFriends(userId, r.owner_id);
-    notifyFriendChange(userId, r.owner_id);
-  }
-}
+const { befriendInviters } = require('../utils/inviteCore');
 
 async function sendEmailCode(username, ip = null) {
   const row = await db.get('SELECT last_sent_ms FROM email_codes WHERE username = ?', [username]);
@@ -367,7 +369,7 @@ router.post('/register', registerLimiter, async (req, res) => {
   if (inv.error) return res.status(inv.status).json(inv.error);
 
   const passwordHash = await bcrypt.hash(password, 12);
-  const existing = await db.get('SELECT id, email_verify_required, email_verified_at FROM users WHERE username = ?', [username]);
+  const existing = await db.get('SELECT id, email_verify_required, email_verified_at, approval FROM users WHERE username = ?', [username]);
   let userId;
   let userIdCode;
   let createdNew = false;
@@ -380,16 +382,20 @@ router.post('/register', registerLimiter, async (req, res) => {
     if (!stale) {
       return res.status(409).json({ error: 'そのユーザー名は既に使われています' });
     }
+    // 断った登録は、作り直しても承認待ちに戻さない
+    if (existing.approval === 'rejected') return res.status(403).json(approval.REJECTED_BODY);
     userId = existing.id;
-    await db.run('UPDATE users SET password_hash = ?, display_name = ?, real_name = ? WHERE id = ?', [passwordHash, displayName || username.slice(0, 50), rn.value, userId]);
+    await db.run('UPDATE users SET password_hash = ?, display_name = ?, real_name = ?, approval = ?, signup_ip = ? WHERE id = ?',
+      [passwordHash, displayName || username.slice(0, 50), rn.value, approval.initialState(), String(req.ip || '').slice(0, 64) || null, userId]);
   } else {
     // bcryptのコスト係数: 10→12に引き上げ。総当たり耐性が上がる一方、
     // ハッシュ化にかかる時間は数十ms程度の増加に留まりログイン体感には影響しない。
     userId = uuidv4();
     userIdCode = await uniqueUserIdCode(); // User ID like U3K7F9
+    // 新しいアカウントは管理者が承認するまで使えない(utils/approval.js)
     await db.run(
-      'INSERT INTO users (id, user_id, username, password_hash, display_name, email_verify_required, real_name) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [userId, userIdCode, username, passwordHash, displayName || username.slice(0, 50), mailOn ? 1 : 0, rn.value]
+      'INSERT INTO users (id, user_id, username, password_hash, display_name, email_verify_required, real_name, approval, signup_ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [userId, userIdCode, username, passwordHash, displayName || username.slice(0, 50), mailOn ? 1 : 0, rn.value, approval.initialState(), String(req.ip || '').slice(0, 64) || null]
     );
     createdNew = true;
   }
@@ -418,9 +424,14 @@ router.post('/register', registerLimiter, async (req, res) => {
     return res.json({ needsVerification: true, username });
   }
 
+  const user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
+  if (user.approval === 'pending') {
+    // 承認待ちの間は友だちにしない(承認した時に utils/approval.js の onApproved で行う)
+    await approval.notifyPending(userId);
+    return res.json(await sessionResponse(user, { pending: true }, reqMeta(req)));
+  }
   if (createdNew) await require('../utils/officialFriend').befriendOfficial(userId);
   if (inv.found) await befriendInviters(userId);
-  const user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
   res.json(await sessionResponse(user, {}, reqMeta(req)));
 });
 
@@ -454,23 +465,29 @@ router.post('/register-invite', registerLimiter, inviteSignupLimiter, async (req
     if (!got) return res.status(404).json(INVALID);
 
     let userIdCode;
+    const state = approval.initialState();
     try {
       userIdCode = await uniqueUserIdCode();
       const guestName = 'guest_' + crypto.randomBytes(9).toString('hex');
       await db.run(
-        'INSERT INTO users (id, user_id, username, password_hash, display_name, email_verified_at, real_name) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)',
-        [userId, userIdCode, guestName, '', displayName, rn.value]
+        'INSERT INTO users (id, user_id, username, password_hash, display_name, email_verified_at, real_name, approval, signup_ip) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)',
+        [userId, userIdCode, guestName, '', displayName, rn.value, state, String(req.ip || '').slice(0, 64) || null]
       );
-      await makeFriends(userId, owner.id);
+      // 承認待ちの間は友だちにしない(承認した時に、使ったコードの持ち主と友だちになる)
+      if (state !== 'pending') await makeFriends(userId, owner.id);
     } catch (e) {
       await releaseInvite(code, userId);
       await db.run('DELETE FROM friendships WHERE user_a_id = ? OR user_b_id = ?', [userId, userId]).catch(() => {});
       await db.run('DELETE FROM users WHERE id = ?', [userId]).catch(() => {});
       throw e;
     }
+    const user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
+    if (state === 'pending') {
+      await approval.notifyPending(userId);
+      return res.json(await sessionResponse(user, { pending: true }, reqMeta(req)));
+    }
     await require('../utils/officialFriend').befriendOfficial(userId);
     notifyFriendChange(userId, owner.id);
-    const user = await db.get('SELECT * FROM users WHERE id = ?', [userId]);
     const friend = { userId: owner.id, userIdCode: owner.user_id, displayName: owner.display_name, profilePic: owner.profile_pic };
     res.json(await sessionResponse(user, { friend }, reqMeta(req)));
   } catch (e) {
@@ -707,14 +724,20 @@ router.post('/verify-email', loginLimiter, async (req, res) => {
       return invalid();
     }
     await db.run('DELETE FROM email_codes WHERE username = ?', [username]);
+    const blocked = await blockedBody(user.id);
+    if (blocked) return res.status(403).json(blocked);
+    const pend = await pendingExtra(user.id);
     if (!user.email_verified_at) {
-      await require('../utils/officialFriend').befriendOfficial(user.id);
-      await befriendInviters(user.id); // 登録の時に使った招待コードの持ち主と友だちになる
+      if (pend.pending) {
+        // メールの持ち主だと分かった所で運営に知らせる。友だちにするのは承認した時
+        await approval.notifyPending(user.id);
+      } else {
+        await require('../utils/officialFriend').befriendOfficial(user.id);
+        await befriendInviters(user.id); // 登録の時に使った招待コードの持ち主と友だちになる
+      }
     }
     await db.run('UPDATE users SET email_verified_at = CURRENT_TIMESTAMP WHERE id = ?', [user.id]);
-    const banned = await bannedBody(user.id);
-    if (banned) return res.status(403).json(banned);
-    res.json(await finishLogin({ ...user, email_verified_at: true }, {}, reqMeta(req)));
+    res.json(await finishLogin({ ...user, email_verified_at: true }, pend, reqMeta(req)));
   } catch (e) {
     sendServerError(res, e, 'verify-email');
   }
@@ -771,6 +794,8 @@ router.post('/login', loginLimiter, async (req, res) => {
     return res.status(401).json({ error: 'ユーザー名またはパスワードが違います' });
   }
   await guard.succeed();
+  const rejected = await rejectedBody(user.id);
+  if (rejected) return res.status(403).json(rejected);
 
   if (truthy(user.email_verify_required) && !user.email_verified_at) {
     if (isMailConfigured()) {
@@ -781,7 +806,7 @@ router.post('/login', loginLimiter, async (req, res) => {
 
   const banned = await bannedBody(user.id);
   if (banned) return res.status(403).json(banned);
-  res.json(await finishLogin(user, {}, reqMeta(req)));
+  res.json(await finishLogin(user, await pendingExtra(user.id), reqMeta(req)));
 });
 
 // --- 2段階認証コードでログイン完了 ---
@@ -808,9 +833,9 @@ router.post('/login/2fa', loginLimiter, async (req, res) => {
       return res.status(401).json({ error: 'コードが正しくありません' });
     }
     twoFaOk(user.id);
-    const banned = await bannedBody(user.id);
-    if (banned) return res.status(403).json(banned);
-    res.json(await sessionResponse(user, {}, reqMeta(req)));
+    const blocked = await blockedBody(user.id);
+    if (blocked) return res.status(403).json(blocked);
+    res.json(await sessionResponse(user, await pendingExtra(user.id), reqMeta(req)));
   } catch (e) {
     sendServerError(res, e, 'login-2fa');
   }
@@ -997,9 +1022,10 @@ async function googleLoginFromIdToken(idToken, expectedNonce, meta, inviteCode) 
       // 初回ログイン：ユーザーを自動作成
       const userId = uuidv4();
       const userIdCode = await uniqueUserIdCode();
+      const state = approval.initialState();
       await db.run(
-        'INSERT INTO users (id, user_id, username, password_hash, display_name, profile_pic, email_verified_at, real_name) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)',
-        [userId, userIdCode, email, '', name || email, picture || '', googleReal]
+        'INSERT INTO users (id, user_id, username, password_hash, display_name, profile_pic, email_verified_at, real_name, approval, signup_ip) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)',
+        [userId, userIdCode, email, '', name || email, picture || '', googleReal, state, String((meta && meta.ip) || '').slice(0, 64) || null]
       );
       if (inv.found) {
         const { claimInvite, INVALID } = require('../utils/inviteCore');
@@ -1008,10 +1034,16 @@ async function googleLoginFromIdToken(idToken, expectedNonce, meta, inviteCode) 
           return { status: 404, body: INVALID };
         }
       }
-      await require('../utils/officialFriend').befriendOfficial(userId);
-      if (inv.found) await befriendInviters(userId);
+      if (state === 'pending') {
+        await approval.notifyPending(userId); // 友だちにするのは承認した時
+      } else {
+        await require('../utils/officialFriend').befriendOfficial(userId);
+        if (inv.found) await befriendInviters(userId);
+      }
       user = { id: userId, user_id: userIdCode, username: email, display_name: name || email, profile_pic: picture || '' };
     } else {
+      // 承認を断ったアカウントには何もしない(写真の更新やメール確認の処理もしない)
+      if (user.approval === 'rejected') return { status: 403, body: approval.REJECTED_BODY };
       // 既存ユーザー：プロフィール写真を更新。ただし自分で設定した画像は上書きしない
       // (以前はGoogleでログインし直すたびに、設定したアイコンがGoogleの写真に戻っていた)
       if (picture && (!user.profile_pic || /^https:\/\/[^/]*googleusercontent\.com\//.test(String(user.profile_pic)))) {
@@ -1042,9 +1074,9 @@ async function googleLoginFromIdToken(idToken, expectedNonce, meta, inviteCode) 
         await db.run('UPDATE users SET email_verified_at = CURRENT_TIMESTAMP WHERE id = ?', [user.id]);
       }
     }
-    const banned = await bannedBody(user.id);
-    if (banned) return { status: 403, body: banned };
-    return { status: 200, body: await finishLogin(user, { profilePic: user.profile_pic }, meta) };
+    const blocked = await blockedBody(user.id);
+    if (blocked) return { status: 403, body: blocked };
+    return { status: 200, body: await finishLogin(user, { profilePic: user.profile_pic, ...(await pendingExtra(user.id)) }, meta) };
   } catch (e) {
     // verifyIdTokenは署名不正・期限切れ・audience不一致などで例外を投げる。
     // これらは全て「なりすまし試行または壊れたトークン」として一律401にする
@@ -1435,6 +1467,13 @@ router.post('/sessions/revoke', verifyToken, async (req, res) => {
 });
 
 // ログアウト: この端末のセッションだけ失効させる(sid無しの古いトークンは何もしない)
+// 承認待ちの画面が、承認されたか確かめる(承認待ちでも呼べる: utils/authMiddleware.js の PENDING_ALLOWED)
+router.get('/approval-status', verifyToken, async (req, res) => {
+  try {
+    res.json({ status: req.user.pendingApproval ? 'pending' : 'approved' });
+  } catch (e) { sendServerError(res, e, 'approval-status'); }
+});
+
 router.post('/logout', verifyToken, async (req, res) => {
   try {
     // この端末のプッシュ宛先も外す。残すと、ログアウトした後もこの端末に通知・着信が届き、

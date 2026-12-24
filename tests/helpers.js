@@ -33,6 +33,8 @@ async function startServer(extraEnv = {}, opts = {}) {
     NODE_ENV: 'test',
     // 既存のテストは招待コード無しで利用者を作る。招待コード必須の動きは signup_invite.test.js で確かめる
     SIGNUP_REQUIRES_INVITE: '0',
+    // 同じく、既存のテストは承認なしですぐ使える利用者を作る。承認制の動きは approval.test.js で確かめる
+    SIGNUP_REQUIRES_APPROVAL: '0',
     ...extraEnv,
   };
   delete env.DATABASE_URL;
